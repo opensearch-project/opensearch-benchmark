@@ -84,6 +84,7 @@ Argument | Description | Required
 `client-options` | Define a comma-separated list of client options to use. The options will be passed to the OpenSearch Python client (default: `timeout:60`). | No
 `database-type` | Define the target database engine. Supported engines are `opensearch`, `vespa`, `milvus`, and `clickhouse` (default: `opensearch`). | No
 `on-error` | Controls how OSB behaves on response errors. Options are `continue` and `abort` (default: `continue`). | No
+`no-await` | Sends requests at the target throughput without waiting for responses or recording request metrics. Only supports `search` and `vector-search` tasks with a `target-throughput` (default: false). | No
 `telemetry` | Enable the provided telemetry devices, provided as a comma-separated list. List possible telemetry devices with `opensearch-benchmark list telemetry`. | No
 `telemetry-params` | Define a comma-separated list of key:value pairs that are injected verbatim to the telemetry devices as parameters. | No
 `distribution-repository` | Define the repository from where the OpenSearch distribution should be downloaded (default: `release`). | No

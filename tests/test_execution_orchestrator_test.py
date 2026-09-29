@@ -28,7 +28,7 @@ import unittest.mock as mock
 
 import pytest
 
-from osbenchmark import config, exceptions, test_execution_orchestrator
+from osbenchmark import config, exceptions, test_execution_orchestrator, workload
 
 
 @pytest.fixture
@@ -123,3 +123,19 @@ def test_runs_a_default_pipeline(benchmark_only_pipeline):
     test_execution_orchestrator.run(cfg)
 
     benchmark_only_pipeline.target.assert_called_once_with(cfg)
+
+
+@mock.patch("osbenchmark.test_execution_orchestrator.metrics.create_test_execution")
+@mock.patch("osbenchmark.test_execution_orchestrator.workload.load_workload")
+@mock.patch("osbenchmark.test_execution_orchestrator.engine_for")
+def test_setup_checks_no_await_before_running(_, load_workload, create_test_execution):
+    cfg = config.Config()
+    cfg.add(config.Scope.application, "workload", "test_procedure.name", "default")
+    cfg.add(config.Scope.application, "worker_coordinator", "no_await", True)
+    task = workload.Task("ingest", workload.Operation("bulk", "bulk"))
+    load_workload.return_value.find_test_procedure_or_default.return_value = workload.TestProcedure("default", schedule=[task])
+
+    with pytest.raises(exceptions.SystemSetupError, match="--no-await only supports"):
+        test_execution_orchestrator.BenchmarkCoordinator(cfg).setup()
+
+    create_test_execution.assert_not_called()

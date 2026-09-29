@@ -812,6 +812,12 @@ def create_arg_parser():
     help="Path where the HTML visualization should be saved when --visualize is enabled. If not specified, it will be saved in the test execution directory.",
     default=None
     )
+    test_execution_parser.add_argument(
+        "--no-await",
+        help="Send search requests at their target throughput without waiting for responses or collecting request metrics (default: false).",
+        action="store_true",
+        default=False
+    )
 
     ###############################################################################
     #
@@ -1163,6 +1169,7 @@ def configure_test(arg_parser, args, cfg):
     cfg.add(config.Scope.applicationOverride, "workload", "visualize", args.visualize)
     cfg.add(config.Scope.applicationOverride, "workload", "visualize.output.path", args.visualize_output_path)
     cfg.add(config.Scope.applicationOverride, "database", "type", args.database_type)
+    cfg.add(config.Scope.applicationOverride, "worker_coordinator", "no_await", args.no_await)
     configure_workload_params(arg_parser, args, cfg)
     configure_connection_params(arg_parser, args, cfg)
     configure_telemetry_params(args, cfg)

@@ -194,6 +194,8 @@ class BenchmarkCoordinator:
             raise exceptions.SystemSetupError(
                 "Workload [{}] does not provide test_procedure [{}]. List the available workloads with {} list workloads.".format(
                     self.current_workload.name, test_procedure_name, PROGRAM_NAME))
+        if self.cfg.opts("worker_coordinator", "no_await", mandatory=False, default_value=False):
+            worker_coordinator.check_no_await(self.current_test_procedure)
         if self.current_test_procedure.user_info:
             console.info(self.current_test_procedure.user_info)
 
