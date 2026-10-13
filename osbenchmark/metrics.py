@@ -437,14 +437,14 @@ class MetricsStore:  # pylint: disable=too-many-public-methods
             self._workload = workload_name
             self._test_procedure = test_procedure_name
             self._cluster_config = cluster_config_name
-        assert self._test_execution_id is not None, "Attempting to open metrics store without a test run id"
-        assert self._test_execution_timestamp is not None, "Attempting to open metrics store without a test run timestamp"
+        assert self._test_execution_id is not None, "Attempting to open metrics store without a test execution id"
+        assert self._test_execution_timestamp is not None, "Attempting to open metrics store without a test execution timestamp"
 
         self._cluster_config_name = "+".join(self._cluster_config) \
             if isinstance(self._cluster_config, list) \
                 else self._cluster_config
 
-        self.logger.info("Opening metrics store for test run timestamp=[%s], workload=[%s],"
+        self.logger.info("Opening metrics store for test execution timestamp=[%s], workload=[%s],"
         "test_procedure=[%s], cluster_config=[%s]",
                          self._test_execution_timestamp, self._workload, self._test_procedure, self._cluster_config)
 
@@ -885,7 +885,7 @@ class OsMetricsStore(MetricsStore):
             sw.start()
             self._client.bulk_index(index=self._index, doc_type=OsMetricsStore.METRICS_DOC_TYPE, items=self._docs)
             sw.stop()
-            self.logger.info("Successfully added %d metrics documents for test run timestamp=[%s], workload=[%s], "
+            self.logger.info("Successfully added %d metrics documents for test execution timestamp=[%s], workload=[%s], "
                              "test_procedure=[%s], cluster_config=[%s] in [%f] seconds.",
                              len(self._docs), self._test_execution_timestamp,
                              self._workload, self._test_procedure, self._cluster_config, sw.total_time())
