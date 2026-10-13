@@ -1568,7 +1568,17 @@ class CompositeTestExecutionStore:
         self.file_store = file_store
 
     def find_by_test_execution_id(self, test_execution_id):
-        return self.os_store.find_by_test_execution_id(test_execution_id)
+        try:
+            return self.os_store.find_by_test_execution_id(test_execution_id)
+        except exceptions.NotFound:
+            # aggregated results are only ever written to the file store (see Aggregator)
+            if test_execution_id.startswith("aggregate"):
+                return self.file_store.find_by_test_execution_id(test_execution_id)
+            raise
+
+    def list_aggregations(self):
+        # aggregated results are only ever written to the file store (see Aggregator)
+        return self.file_store.list_aggregations()
 
     def store_test_execution(self, test_execution):
         self.file_store.store_test_execution(test_execution)

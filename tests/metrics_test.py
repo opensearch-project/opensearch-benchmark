@@ -2175,6 +2175,35 @@ class InMemoryMetricsStoreTests(TestCase):
         self.assertIsNone(self.metrics_store.get_task_end_time("bulk-index"))
 
 
+class CompositeTestExecutionStoreTests(TestCase):
+    def setUp(self):
+        self.os_store = mock.Mock()
+        self.file_store = mock.Mock()
+        self.store = metrics.CompositeTestExecutionStore(self.os_store, self.file_store)
+
+    def test_find_reads_from_opensearch(self):
+        self.os_store.find_by_test_execution_id.return_value = "te"
+        self.assertEqual("te", self.store.find_by_test_execution_id("some-id"))
+        self.file_store.find_by_test_execution_id.assert_not_called()
+
+    def test_find_aggregated_result_falls_back_to_file_store(self):
+        # aggregated results are only written to the file store
+        self.os_store.find_by_test_execution_id.side_effect = exceptions.NotFound("not found")
+        self.file_store.find_by_test_execution_id.return_value = "aggregated"
+        self.assertEqual("aggregated", self.store.find_by_test_execution_id("aggregate_results_geonames_x"))
+        self.file_store.find_by_test_execution_id.assert_called_once_with("aggregate_results_geonames_x")
+
+    def test_find_missing_test_execution_does_not_fall_back(self):
+        self.os_store.find_by_test_execution_id.side_effect = exceptions.NotFound("not found")
+        with self.assertRaises(exceptions.NotFound):
+            self.store.find_by_test_execution_id("some-id")
+        self.file_store.find_by_test_execution_id.assert_not_called()
+
+    def test_list_aggregations_reads_from_file_store(self):
+        self.file_store.list_aggregations.return_value = ["aggregated"]
+        self.assertEqual(["aggregated"], self.store.list_aggregations())
+
+
 class FileTestExecutionStoreTests(TestCase):
     TEST_RUN_TIMESTAMP = datetime.datetime(2016, 1, 31)
     TEST_RUN_ID = "6ebc6e53-ee20-4b0c-99b4-09697987e9f4"
