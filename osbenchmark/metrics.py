@@ -1753,46 +1753,40 @@ class OsTestExecutionStore(TestExecutionStore):
         return f"{OsTestExecutionStore.INDEX_PREFIX}{test_execution_timestamp:%Y-%m}"
 
     def list(self):
-        filters = [{
-            "term": {
-                "environment": self.environment_name
-            }
-        }]
-
-        query = {
-            "query": {
-                "bool": {
-                    "filter": filters
-                }
-            },
-            "size": self._max_results(),
-            # back-compat: docs may carry only the pre-3.x test-run-timestamp OR only the
-            # 3.x test-execution-timestamp. Sort over both; unmapped_type keeps the query from
-            # failing when one field is entirely absent from the matched indices.
-            "sort": [
-                {
-                    "test-execution-timestamp": {
-                        "order": "desc",
-                        "unmapped_type": "date"
+        # back-compat: 1.x and 3.x docs carry test-execution-timestamp while 2.x docs carry
+        # only test-run-timestamp. A single query sorted on both fields would rank every doc
+        # that has the first field ahead of every doc that only has the second one (so newer
+        # 2.x runs would sort behind older 1.x runs and drop out of the limit). Query the
+        # newest docs per timestamp field instead and merge them by timestamp.
+        max_results = self._max_results()
+        test_executions = {}
+        for timestamp_field in ("test-execution-timestamp", "test-run-timestamp"):
+            query = {
+                "query": {
+                    "bool": {
+                        "filter": [
+                            {"term": {"environment": self.environment_name}},
+                            {"exists": {"field": timestamp_field}}
+                        ]
                     }
                 },
-                {
-                    "test-run-timestamp": {
-                        "order": "desc",
-                        "unmapped_type": "date"
+                "size": max_results,
+                # unmapped_type keeps the query from failing when the field is entirely
+                # absent from the matched indices.
+                "sort": [
+                    {
+                        timestamp_field: {
+                            "order": "desc",
+                            "unmapped_type": "date"
+                        }
                     }
-                }
-            ]
-        }
-        result = self.client.search(index=OsTestExecutionStore._read_index_pattern(), body=query)
-        hits = result["hits"]["total"]
-        # OpenSearch 1.0+
-        if isinstance(hits, dict):
-            hits = hits["value"]
-        if hits > 0:
-            return [TestExecution.from_dict(v["_source"]) for v in result["hits"]["hits"]]
-        else:
-            return []
+                ]
+            }
+            result = self.client.search(index=OsTestExecutionStore._read_index_pattern(), body=query)
+            for hit in result["hits"]["hits"]:
+                test_execution = TestExecution.from_dict(hit["_source"])
+                test_executions.setdefault(test_execution.test_execution_id, test_execution)
+        return sorted(test_executions.values(), key=lambda t: t.test_execution_timestamp, reverse=True)[:max_results]
 
     def find_by_test_execution_id(self, test_execution_id):
         query = {

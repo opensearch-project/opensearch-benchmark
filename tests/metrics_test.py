@@ -1426,6 +1426,54 @@ class OsTestExecutionStoreTests(TestCase):
         self.assertEqual({"foo": "bar"}, test_execution.cluster_config_params)
         self.assertEqual("abc12333", test_execution.cluster_config_revision)
 
+    @staticmethod
+    def _search_result(*sources):
+        return {"hits": {"total": {"value": len(sources), "relation": "eq"}, "hits": [{"_source": s} for s in sources]}}
+
+    @staticmethod
+    def _doc(version, test_execution_id, timestamp, legacy_keys=False):
+        id_key, ts_key = ("test-run-id", "test-run-timestamp") if legacy_keys else ("test-execution-id", "test-execution-timestamp")
+        return {
+            "benchmark-version": version,
+            "environment": "unittest-env",
+            id_key: test_execution_id,
+            ts_key: timestamp,
+            "pipeline": "benchmark-only",
+            "workload": "unittest",
+            "test_procedure": "index",
+            "cluster-config-instance": "external",
+        }
+
+    def test_list_orders_1x_2x_and_3x_test_executions_by_timestamp(self):
+        # 1.x and 3.x docs use test-execution-timestamp, 2.x docs use test-run-timestamp.
+        # Upgrading 1.x -> 2.x -> 3.x leaves a history where the 2.x runs sit between them;
+        # list() must interleave them by time and apply the limit across all of them.
+        self.cfg.add(config.Scope.application, "system", "list.test_executions.max_results", 3)
+        one_x_old = self._doc("1.20.0", "1x-old", "20250101T000000Z")
+        three_x_new = self._doc("3.0.0", "3x-new", "20260301T000000Z")
+        two_x_mid = self._doc("2.4.0", "2x-mid", "20251001T000000Z", legacy_keys=True)
+        two_x_older = self._doc("2.4.0", "2x-older", "20250601T000000Z", legacy_keys=True)
+        self.es_mock.search.side_effect = [
+            self._search_result(three_x_new, one_x_old),
+            self._search_result(two_x_mid, two_x_older),
+        ]
+
+        listed = self.test_execution_store.list()
+
+        self.assertEqual(["3x-new", "2x-mid", "2x-older"], [t.test_execution_id for t in listed])
+        self.assertEqual(2, self.es_mock.search.call_count)
+        for call, field in zip(self.es_mock.search.call_args_list, ["test-execution-timestamp", "test-run-timestamp"]):
+            self.assertEqual("benchmark-test-executions-*,benchmark-test-runs-*", call.kwargs["index"])
+            body = call.kwargs["body"]
+            self.assertEqual(3, body["size"])
+            self.assertIn({"exists": {"field": field}}, body["query"]["bool"]["filter"])
+            self.assertEqual([{field: {"order": "desc", "unmapped_type": "date"}}], body["sort"])
+
+    def test_list_without_test_executions(self):
+        self.cfg.add(config.Scope.application, "system", "list.test_executions.max_results", 10)
+        self.es_mock.search.side_effect = [self._search_result(), self._search_result()]
+        self.assertEqual([], self.test_execution_store.list())
+
     def test_does_not_find_missing_test_execution_by_test_execution_id(self):
         self.es_mock.search.return_value = {
             "hits": {
