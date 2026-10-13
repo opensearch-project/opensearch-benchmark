@@ -2240,6 +2240,55 @@ class FileTestExecutionStoreTests(TestCase):
         self.assertEqual(1, len(listed))
         self.assertEqual(one_x_id, listed[0].test_execution_id)
 
+    def _write_2x_test_run(self, two_x_id):
+        # 2.x back-compat: OSB 2.x writes test-runs/<id>/test_run.json with
+        # test-run-id / test-run-timestamp keys.
+        root_dir = self.cfg.opts("node", "root.dir")
+        run_dir = os.path.join(root_dir, "test-runs", two_x_id)
+        os.makedirs(run_dir, exist_ok=True)
+        two_x_doc = {
+            "benchmark-version": "2.4.0",
+            "environment": "unittest-env",
+            "test-run-id": two_x_id,
+            "test-run-timestamp": "20160131T000000Z",
+            "pipeline": "benchmark-only",
+            "workload": "unittest",
+            "test_procedure": "index",
+            "workload-revision": "abc1",
+            "cluster-config-instance": "external",
+            "cluster": {"revision": "aaaeeef", "distribution-version": "3.0.0", "distribution-flavor": "oss"},
+            "results": {"op_metrics": []},
+        }
+        with open(os.path.join(run_dir, "test_run.json"), mode="wt", encoding="utf-8") as f:
+            f.write(json.dumps(two_x_doc))
+
+    def test_list_and_find_2x_test_runs_layout(self):
+        two_x_id = "2a2b3c4d-0000-0000-0000-000000000002"
+        self._write_2x_test_run(two_x_id)
+
+        retrieved = self.test_execution_store.find_by_test_execution_id(test_execution_id=two_x_id)
+        self.assertEqual(two_x_id, retrieved.test_execution_id)
+        self.assertEqual("external", retrieved.cluster_config)
+
+        listed = self.test_execution_store.list()
+        self.assertEqual(1, len(listed))
+        self.assertEqual(two_x_id, listed[0].test_execution_id)
+
+    @mock.patch("webbrowser.open")
+    @mock.patch("osbenchmark.metrics.render_results_html", return_value="<html></html>")
+    def test_store_html_results_for_2x_test_run(self, render_results_html, browser_open):
+        # `visualize` on a record from a legacy layout must not fail because the
+        # canonical test-executions/<id>/ directory does not exist yet.
+        two_x_id = "2a2b3c4d-0000-0000-0000-000000000003"
+        self._write_2x_test_run(two_x_id)
+        test_execution = self.test_execution_store.find_by_test_execution_id(test_execution_id=two_x_id)
+
+        report_file = self.test_execution_store.store_html_results(test_execution, open_browser=False)
+
+        self.assertTrue(os.path.isfile(report_file))
+        render_results_html.assert_called_once()
+        browser_open.assert_not_called()
+
 
 class StatsCalculatorTests(TestCase):
     def test_calculate_global_stats(self):

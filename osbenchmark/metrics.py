@@ -1626,9 +1626,11 @@ class FileTestExecutionStore(TestExecutionStore):
             return dest
         else:
             # Use default behavior
-            report_file = os.path.join(
-                paths.test_execution_root(self.cfg, test_execution_id=test_execution.test_execution_id),
-                "test_execution_report.html")
+            test_execution_path = paths.test_execution_root(self.cfg, test_execution_id=test_execution.test_execution_id)
+            # records written by 1.x/2.x live in a legacy directory, so the
+            # canonical test-executions/<id>/ directory may not exist yet.
+            io.ensure_dir(test_execution_path)
+            report_file = os.path.join(test_execution_path, "test_execution_report.html")
             print("[DEBUG]: ", report_file)
             with open(report_file, mode="w", encoding="utf-8") as f:
                 f.write(html_content)
