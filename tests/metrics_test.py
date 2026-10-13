@@ -1399,14 +1399,15 @@ class OsTestExecutionStoreTests(TestCase):
         self.assertEqual(test_execution.test_execution_id, OsTestExecutionStoreTests.TEST_RUN_ID)
 
     def test_from_dict_parses_1x_provision_config_fields(self):
-        # 1.x back-compat: a genuine 1.x doc uses test-run-id/timestamp AND the
-        # pre-2.x provision-config-* field names. from_dict must parse it without a
-        # KeyError and recover the provision-config-* values into the cluster_config* attrs.
+        # 1.x back-compat: a genuine 1.x doc (verified against OSB 1.20.0 output) uses
+        # test-execution-id/timestamp AND the pre-2.x provision-config-* field names.
+        # from_dict must parse it without a KeyError and recover the provision-config-*
+        # values into the cluster_config* attrs.
         d = {
             "benchmark-version": "1.19.0",
             "environment": "unittest",
-            "test-run-id": OsTestExecutionStoreTests.TEST_RUN_ID,
-            "test-run-timestamp": "20160131T000000Z",
+            "test-execution-id": OsTestExecutionStoreTests.TEST_RUN_ID,
+            "test-execution-timestamp": "20160131T000000Z",
             "pipeline": "from-sources",
             "workload": "unittest",
             "test_procedure": "index",
@@ -2282,8 +2283,10 @@ class FileTestExecutionStoreTests(TestCase):
 
     def test_list_and_find_1x_underscore_layout(self):
         # 1.x back-compat: a run produced by OSB 1.x lives on disk under the UNDERSCORE
-        # directory test_executions/<id>/test_execution.json and uses the pre-2.x
-        # provision-config-* vocab. Both list() and find_by_test_execution_id must read it.
+        # directory test_executions/<id>/test_execution.json and uses the
+        # test-execution-id/timestamp keys plus the pre-2.x provision-config-* vocab
+        # (verified against OSB 1.20.0 output). Both list() and find_by_test_execution_id
+        # must read it.
         one_x_id = "1a2b3c4d-0000-0000-0000-000000000001"
         root_dir = self.cfg.opts("node", "root.dir")
         run_dir = os.path.join(root_dir, "test_executions", one_x_id)
@@ -2291,8 +2294,8 @@ class FileTestExecutionStoreTests(TestCase):
         one_x_doc = {
             "benchmark-version": "1.19.0",
             "environment": "unittest-env",
-            "test-run-id": one_x_id,
-            "test-run-timestamp": "20160131T000000Z",
+            "test-execution-id": one_x_id,
+            "test-execution-timestamp": "20160131T000000Z",
             "pipeline": "from-sources",
             "workload": "unittest",
             "test_procedure": "index",
