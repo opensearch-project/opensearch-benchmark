@@ -445,7 +445,7 @@ class FeedbackActor(actor.BenchmarkActor):
         )
 
     def receiveMsg_ActorExitRequest(self, msg, sender):
-        console.info("Redline test finished. Maximum stable client number reached: %d" % self.total_active_client_count)
+        console.info("Redline test finished. Maximum stable client number reached: %d" % self.max_stable_clients)
         self.logger.info("FeedbackActor received ActorExitRequest and will shutdown")
         if hasattr(self, 'shared_client_states'):
             self.shared_client_states.clear()
