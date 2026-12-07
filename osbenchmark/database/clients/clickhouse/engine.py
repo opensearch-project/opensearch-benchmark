@@ -12,9 +12,6 @@ from osbenchmark.context import RequestContextHolder
 from osbenchmark.database.clients.clickhouse.helpers import parse_hosts, parse_version
 from osbenchmark.database.engine import Engine
 
-# Concurrent connections per worker when OSB does not size the pool from the number of clients.
-DEFAULT_MAX_CONNECTIONS = 100
-
 
 def clickhouse_connect():
     try:
@@ -121,9 +118,9 @@ class ClickHouseEngine(Engine):
         module = clickhouse_connect()
         args = connection_args(hosts, client_options)
         # every client of a worker shares one connection pool, sized by OSB for the number of clients
-        max_connections = (client_options or {}).get("max_connections", DEFAULT_MAX_CONNECTIONS)
-        args["connector_limit"] = max_connections
-        args["connector_limit_per_host"] = max_connections
+        max_connections = (client_options or {}).get("max_connections")
+        if max_connections:
+            args["connector_limit"] = args["connector_limit_per_host"] = max_connections
 
         async def connect():
             return await module.get_async_client(**args)
