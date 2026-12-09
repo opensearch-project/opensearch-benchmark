@@ -25,7 +25,6 @@
 import asyncio
 import io
 import json
-import random
 import unittest.mock as mock
 from unittest import TestCase
 
@@ -6014,342 +6013,150 @@ class PutSettingsTests(TestCase):
         })
 
 
-class CreateTransformTests(TestCase):
-    @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_end')
-    @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_start')
-    @mock.patch("opensearchpy.OpenSearch")
-    @run_async
-    async def test_create_transform(self, opensearch, on_client_request_start, on_client_request_end):
-        opensearch.transform.put_transform.return_value = as_future()
+class TransformRunnerTests(TestCase):
+    """
+    The runners talk to the real client class, with only its transport replaced, so that a call to an API the client does not have
+    (or a request to a path OpenSearch does not serve) fails here.
+    """
 
-        params = {
-            "transform-id": "a-transform",
-            "body": {
-                "source": {
-                    "index": "source"
-                },
-                "pivot": {
-                    "group_by": {
-                        "event_id": {
-                            "terms": {
-                                "field": "event_id"
-                            }
-                        }
-                    },
-                    "aggregations": {
-                        "max_metric": {
-                            "max": {
-                                "field": "metric"
-                            }
-                        }
-                    }
-                },
-                "description": "an example transform",
-                "dest": {
-                    "index": "dest"
-                }
-            },
-            "defer-validation": random.choice([False, True])
-        }
+    @staticmethod
+    def _client(*responses):
+        opensearch = opensearchpy.AsyncOpenSearch(hosts=["http://localhost:9200"])
+        opensearch.transport.perform_request = mock.AsyncMock(side_effect=list(responses) if responses else None, return_value={})
+        return opensearch
 
-        r = runner.CreateTransform()
-        await r(opensearch, params)
-
-        opensearch.transform.put_transform.assert_called_once_with(transform_id=params["transform-id"], body=params["body"],
-                                                           defer_validation=params["defer-validation"])
-
-
-class StartTransformTests(TestCase):
-    @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_end')
-    @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_start')
-    @mock.patch("opensearchpy.OpenSearch")
-    @run_async
-    async def test_start_transform(self, opensearch, on_client_request_start, on_client_request_end):
-        opensearch.transform.start_transform.return_value = as_future()
-
-        transform_id = "a-transform"
-        params = {
-            "transform-id": transform_id,
-            "timeout": "5s"
-        }
-
-        r = runner.StartTransform()
-        await r(opensearch, params)
-
-        opensearch.transform.start_transform.assert_called_once_with(transform_id=transform_id, timeout=params["timeout"])
-
-
-class WaitForTransformTests(TestCase):
-    @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_end')
-    @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_start')
-    @mock.patch("opensearchpy.OpenSearch")
-    @run_async
-    async def test_wait_for_transform(self, opensearch, on_client_request_start, on_client_request_end):
-        opensearch.transform.stop_transform.return_value = as_future()
-        transform_id = "a-transform"
-        params = {
-            "transform-id": transform_id,
-            "force": random.choice([False, True]),
-            "timeout": "5s",
-            "wait-for-completion": random.choice([False, True]),
-            "wait-for-checkpoint": random.choice([False, True]),
-        }
-
-        opensearch.transform.get_transform_stats.return_value = as_future({
-            "count": 1,
-            "transforms": [
-                {
-                    "id": "a-transform",
-                    "state": "stopped",
+    @staticmethod
+    def _explain(transform_id, status, documents_processed=0, failure_reason=None):
+        return {
+            transform_id: {
+                "metadata_id": "an-id",
+                "transform_metadata": {
+                    "transform_id": transform_id,
+                    "status": status,
+                    "failure_reason": failure_reason,
                     "stats": {
                         "pages_processed": 1,
-                        "documents_processed": 2,
+                        "documents_processed": documents_processed,
                         "documents_indexed": 3,
-                        "trigger_count": 4,
-                        "index_time_in_ms": 5,
-                        "index_total": 6,
-                        "index_failures": 7,
-                        "search_time_in_ms": 8,
-                        "search_total": 9,
-                        "search_failures": 10,
-                        "processing_time_in_ms": 11,
-                        "processing_total": 12,
-                        "exponential_avg_checkpoint_duration_ms": 13.13,
-                        "exponential_avg_documents_indexed": 14.14,
-                        "exponential_avg_documents_processed": 15.15
-                    },
-                    "checkpointing": {
-                        "last": {
-                            "checkpoint": 1,
-                            "timestamp_millis": 16
-                        },
-                        "changes_last_detected_at": 16
+                        "index_time_in_millis": 5,
+                        "search_time_in_millis": 8
                     }
                 }
-            ]
-        })
-
-        r = runner.WaitForTransform()
-        self.assertFalse(r.completed)
-        self.assertEqual(r.task_progress, (0.0, '%'))
-
-        result = await r(opensearch, params)
-
-        self.assertTrue(r.completed)
-        self.assertEqual(r.task_progress, (1.0, '%'))
-        self.assertEqual(2, result["weight"], 2)
-        self.assertEqual(result["unit"], "docs")
-
-        opensearch.transform.stop_transform.assert_called_once_with(transform_id=transform_id, force=params["force"],
-                                                            timeout=params["timeout"],
-                                                            wait_for_completion=False,
-                                                            wait_for_checkpoint=params["wait-for-checkpoint"]
-                                                            )
+            }
+        }
 
     @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_end')
     @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_start')
-    @mock.patch("opensearchpy.OpenSearch")
     @run_async
-    async def test_wait_for_transform_progress(self, opensearch, on_client_request_start, on_client_request_end):
-        opensearch.transform.stop_transform.return_value = as_future()
-        transform_id = "a-transform"
-        params = {
-            "transform-id": transform_id,
-            "force": random.choice([False, True]),
-            "timeout": "5s"
+    async def test_create_transform(self, on_client_request_start, on_client_request_end):
+        opensearch = self._client()
+        body = {
+            "transform": {
+                "description": "an example transform",
+                "source_index": "source",
+                "target_index": "dest",
+                "groups": [{"terms": {"source_field": "event_id", "target_field": "event_id"}}],
+                "aggregations": {"max_metric": {"max": {"field": "metric"}}}
+            }
         }
 
-        # return 4 times, simulating progress
-        opensearch.transform.get_transform_stats.side_effect = [
-            as_future({
-                "count": 1,
-                "transforms": [
-                    {
-                        "id": "a-transform",
-                        "state": "indexing",
-                        "stats": {
-                            "pages_processed": 1,
-                            "documents_processed": 10000,
-                            "documents_indexed": 3,
-                            "trigger_count": 4,
-                            "index_time_in_ms": 200,
-                            "index_total": 6,
-                            "index_failures": 7,
-                            "search_time_in_ms": 300,
-                            "search_total": 9,
-                            "search_failures": 10,
-                            "processing_time_in_ms": 50,
-                            "processing_total": 12,
-                            "exponential_avg_checkpoint_duration_ms": 13.13,
-                            "exponential_avg_documents_indexed": 14.14,
-                            "exponential_avg_documents_processed": 15.15
-                        },
-                        "checkpointing": {
-                            "last": {},
-                            "next": {
-                                "checkpoint": 1,
-                                "timestamp_millis": 16,
-                                "checkpoint_progress": {
-                                    "percent_complete": 10.20
-                                }
-                            },
-                            "changes_last_detected_at": 16
-                        }
-                    }
-                ]
-            }),
-            as_future({
-                "count": 1,
-                "transforms": [
-                    {
-                        "id": "a-transform",
-                        "state": "indexing",
-                        "stats": {
-                            "pages_processed": 2,
-                            "documents_processed": 20000,
-                            "documents_indexed": 3,
-                            "trigger_count": 4,
-                            "index_time_in_ms": 500,
-                            "index_total": 6,
-                            "index_failures": 7,
-                            "search_time_in_ms": 1500,
-                            "search_total": 9,
-                            "search_failures": 10,
-                            "processing_time_in_ms": 300,
-                            "processing_total": 12,
-                            "exponential_avg_checkpoint_duration_ms": 13.13,
-                            "exponential_avg_documents_indexed": 14.14,
-                            "exponential_avg_documents_processed": 15.15
-                        },
-                        "checkpointing": {
-                            "last": {},
-                            "next": {
-                                "checkpoint": 1,
-                                "timestamp_millis": 16,
-                                "checkpoint_progress": {
-                                    "percent_complete": 20.40
-                                }
-                            },
-                            "changes_last_detected_at": 16
-                        }
-                    }
-                ]
-            }),
-            as_future({
-                "count": 1,
-                "transforms": [
-                    {
-                        "id": "a-transform",
-                        "state": "started",
-                        "stats": {
-                            "pages_processed": 1,
-                            "documents_processed": 30000,
-                            "documents_indexed": 3,
-                            "trigger_count": 4,
-                            "index_time_in_ms": 1000,
-                            "index_total": 6,
-                            "index_failures": 7,
-                            "search_time_in_ms": 2000,
-                            "search_total": 9,
-                            "search_failures": 10,
-                            "processing_time_in_ms": 600,
-                            "processing_total": 12,
-                            "exponential_avg_checkpoint_duration_ms": 13.13,
-                            "exponential_avg_documents_indexed": 14.14,
-                            "exponential_avg_documents_processed": 15.15
-                        },
-                        "checkpointing": {
-                            "last": {},
-                            "next": {
-                                "checkpoint": 1,
-                                "timestamp_millis": 16,
-                                "checkpoint_progress": {
-                                    "percent_complete": 30.60
-                                }
-                            },
-                            "changes_last_detected_at": 16
-                        }
-                    }
-                ]
-            }),
-            as_future({
-                "count": 1,
-                "transforms": [
-                    {
-                        "id": "a-transform",
-                        "state": "stopped",
-                        "stats": {
-                            "pages_processed": 1,
-                            "documents_processed": 60000,
-                            "documents_indexed": 3,
-                            "trigger_count": 4,
-                            "index_time_in_ms": 1500,
-                            "index_total": 6,
-                            "index_failures": 7,
-                            "search_time_in_ms": 3000,
-                            "search_total": 9,
-                            "search_failures": 10,
-                            "processing_time_in_ms": 1000,
-                            "processing_total": 12,
-                            "exponential_avg_checkpoint_duration_ms": 13.13,
-                            "exponential_avg_documents_indexed": 14.14,
-                            "exponential_avg_documents_processed": 15.15
-                        },
-                        "checkpointing": {
-                            "last": {
-                                "checkpoint": 1,
-                                "timestamp_millis": 16
-                            },
-                            "changes_last_detected_at": 16
-                        }
-                    }
-                ]
-            })
-        ]
+        await runner.CreateTransform()(opensearch, {"transform-id": "a-transform", "body": body})
 
-        r = runner.WaitForTransform()
-        self.assertFalse(r.completed)
-        self.assertEqual(r.task_progress, (0.0, '%'))
+        opensearch.transport.perform_request.assert_awaited_once()
+        method, path = opensearch.transport.perform_request.await_args.args[:2]
+        self.assertEqual(("PUT", "/_plugins/_transform/a-transform"), (method, path))
+        self.assertEqual(body, opensearch.transport.perform_request.await_args.kwargs["body"])
 
-        total_calls = 0
-        while not r.completed:
-            result = await r(opensearch, params)
-            total_calls += 1
-            if total_calls < 4:
-                self.assertAlmostEqual(r.task_progress[0], (total_calls * 10.20) / 100.0)
-
-        self.assertEqual(total_calls, 4)
-        self.assertTrue(r.completed)
-        self.assertEqual(r.task_progress, (1.0, '%'))
-        self.assertEqual(result["weight"], 60000)
-        self.assertEqual(result["unit"], "docs")
-
-        opensearch.transform.stop_transform.assert_called_once_with(transform_id=transform_id, force=params["force"],
-                                                            timeout=params["timeout"],
-                                                            wait_for_completion=False,
-                                                            wait_for_checkpoint=True
-                                                            )
-
-
-class DeleteTransformTests(TestCase):
     @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_end')
     @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_start')
-    @mock.patch("opensearchpy.OpenSearch")
     @run_async
-    async def test_delete_transform(self, opensearch, on_client_request_start, on_client_request_end):
-        opensearch.transform.delete_transform.return_value = as_future()
+    async def test_start_transform(self, on_client_request_start, on_client_request_end):
+        opensearch = self._client()
 
+        await runner.StartTransform()(opensearch, {"transform-id": "a-transform"})
+
+        opensearch.transport.perform_request.assert_awaited_once()
+        self.assertEqual(("POST", "/_plugins/_transform/a-transform/_start"),
+                         opensearch.transport.perform_request.await_args.args[:2])
+
+    @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_end')
+    @mock.patch('osbenchmark.client.RequestContextHolder.on_client_request_start')
+    @run_async
+    async def test_delete_transform_ignores_a_missing_transform(self, on_client_request_start, on_client_request_end):
+        opensearch = self._client()
+
+        await runner.DeleteTransform()(opensearch, {"transform-id": "a-transform"})
+
+        opensearch.transport.perform_request.assert_awaited_once()
+        self.assertEqual(("DELETE", "/_plugins/_transform/a-transform"),
+                         opensearch.transport.perform_request.await_args.args[:2])
+        self.assertEqual([404], opensearch.transport.perform_request.await_args.kwargs["params"]["ignore"])
+
+    @run_async
+    async def test_wait_for_transform_until_it_has_finished(self):
         transform_id = "a-transform"
-        params = {
-            "transform-id": transform_id,
-            "force": random.choice([False, True])
-        }
+        opensearch = self._client(
+            {transform_id: {"metadata_id": None, "transform_metadata": None}},
+            self._explain(transform_id, "started", documents_processed=1000),
+            self._explain(transform_id, "finished", documents_processed=60000))
+        r = runner.WaitForTransform()
+        self.assertFalse(r.completed)
+        self.assertEqual((0.0, '%'), r.task_progress)
 
-        r = runner.DeleteTransform()
-        await r(opensearch, params)
+        result = await r(opensearch, {"transform-id": transform_id, "poll-interval": 0})
 
-        opensearch.transform.delete_transform.assert_called_once_with(transform_id=transform_id, force=params["force"],
-                                                              ignore=[404])
+        self.assertTrue(r.completed)
+        self.assertEqual((1.0, '%'), r.task_progress)
+        self.assertEqual(3, opensearch.transport.perform_request.await_count)
+        for call in opensearch.transport.perform_request.await_args_list:
+            self.assertEqual(("GET", "/_plugins/_transform/a-transform/_explain"), call.args[:2])
+        self.assertEqual(60000, result["weight"])
+        self.assertEqual("docs", result["unit"])
+        self.assertEqual(60000 / 13 * 1000, result["throughput"])
+
+    @run_async
+    async def test_wait_for_transform_fails_when_the_transform_failed(self):
+        transform_id = "a-transform"
+        opensearch = self._client(self._explain(transform_id, "failed", failure_reason="no shard available"))
+
+        with self.assertRaisesRegex(exceptions.BenchmarkAssertionError, "failed with .no shard available."):
+            await runner.WaitForTransform()(opensearch, {"transform-id": transform_id})
+
+    @run_async
+    async def test_wait_for_transform_times_out(self):
+        transform_id = "a-transform"
+        opensearch = self._client(self._explain(transform_id, "started"))
+
+        with self.assertRaisesRegex(exceptions.BenchmarkAssertionError, "timed out"):
+            await runner.WaitForTransform()(opensearch, {"transform-id": transform_id, "transform-timeout": -1})
+
+    @run_async
+    async def test_wait_for_transform_does_not_return_at_once_for_the_next_transform(self):
+        # one runner serves every wait-for-transform task of a client: the second task must wait for its own transform
+        r = runner.WaitForTransform()
+        first = self._client(self._explain("first", "finished", documents_processed=10))
+        await r(first, {"transform-id": "first"})
+        self.assertTrue(r.completed)
+
+        second = self._client(
+            {"second": {"metadata_id": None, "transform_metadata": None}},
+            self._explain("second", "finished", documents_processed=20))
+        result = await r(second, {"transform-id": "second", "poll-interval": 0})
+
+        self.assertEqual(2, second.transport.perform_request.await_count)
+        self.assertEqual(20, result["weight"])
+        self.assertTrue(r.completed)
+
+    @run_async
+    async def test_wait_for_transform_does_not_wait_if_not_asked_to(self):
+        transform_id = "a-transform"
+        opensearch = self._client(self._explain(transform_id, "started"))
+        r = runner.WaitForTransform()
+
+        await r(opensearch, {"transform-id": transform_id, "wait-for-completion": False})
+
+        self.assertTrue(r.completed)
+        self.assertEqual(1, opensearch.transport.perform_request.await_count)
 
 
 class SubmitAsyncSearchTests(TestCase):

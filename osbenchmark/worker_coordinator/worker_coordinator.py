@@ -2700,7 +2700,7 @@ class AsyncExecutor:
             completed = self.complete.is_set() or runner_completed
 
         if completed:
-            progress = 1.0
+            progress = (1.0, '%')
         elif runner_task_progress is not None:
             progress = runner_task_progress
         else:

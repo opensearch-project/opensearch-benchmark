@@ -2561,12 +2561,16 @@ class PutSettings(Runner):
 
 
 class CreateTransform(Runner):
+    """
+    Creates an index transform job with the Index Management plugin (``PUT _plugins/_transform/<id>``).
+
+    It expects the following mandatory keys: ``transform-id`` and ``body``, which is the request body of the plugin's API.
+    """
     @time_func
     async def __call__(self, opensearch, params):
         transform_id = mandatory(params, "transform-id", self)
         body = mandatory(params, "body", self)
-        defer_validation = params.get("defer-validation", False)
-        await opensearch.transform.put_transform(transform_id=transform_id, body=body, defer_validation=defer_validation)
+        await opensearch.plugins.transforms.put(id=transform_id, body=body)
 
     def __repr__(self, *args, **kwargs):
         return "create-transform"
@@ -2576,9 +2580,7 @@ class StartTransform(Runner):
     @time_func
     async def __call__(self, opensearch, params):
         transform_id = mandatory(params, "transform-id", self)
-        timeout = params.get("timeout")
-
-        await opensearch.transform.start_transform(transform_id=transform_id, timeout=timeout)
+        await opensearch.plugins.transforms.start(id=transform_id)
 
     def __repr__(self, *args, **kwargs):
         return "start-transform"
@@ -2586,8 +2588,11 @@ class StartTransform(Runner):
 
 class WaitForTransform(Runner):
     """
-    Wait for the transform until it reaches a certain checkpoint.
+    Waits until a transform job has run to the end, from its status in ``GET _plugins/_transform/<id>/_explain``.
     """
+
+    # statuses of the job after which it does not process data on its own anymore
+    FINISHED_STATUSES = ("finished", "stopped")
 
     def __init__(self):
         super().__init__()
@@ -2607,7 +2612,7 @@ class WaitForTransform(Runner):
 
     async def __call__(self, opensearch, params):
         """
-        stop the transform and wait until transform has finished return stats
+        wait until the transform has finished and return stats
 
         :param opensearch: The OpenSearch client.
         :param params: A hash with all parameters. See below for details.
@@ -2615,56 +2620,52 @@ class WaitForTransform(Runner):
 
         It expects a parameter dict with the following mandatory keys:
 
-        * ``transform-id``: the transform id to start, the transform must have been created upfront.
+        * ``transform-id``: the transform id to wait for, the transform must have been created upfront.
 
         The following keys are optional:
-        * ``force``: forcefully stop a transform, default false
-        * ``wait-for-checkpoint``: whether to wait until all data has been processed till the next checkpoint, default true
-        * ``wait-for-completion``: whether to block until the transform has stopped, default true
+        * ``wait-for-completion``: whether to block until the transform has finished, default true
         * ``transform-timeout``: overall runtime timeout of the transform in seconds, default 3600 (1h)
         * ``poll-interval``: how often transform stats are polled, used to set progress and check the state, default 0.5.
         """
         transform_id = mandatory(params, "transform-id", self)
-        force = params.get("force", False)
-        timeout = params.get("timeout")
         wait_for_completion = params.get("wait-for-completion", True)
-        wait_for_checkpoint = params.get("wait-for-checkpoint", True)
         transform_timeout = params.get("transform-timeout", 60.0 * 60.0)
         poll_interval = params.get("poll-interval", 0.5)
 
+        if self._completed:
+            # the runner is shared by all wait-for-transform tasks of a client, so this call belongs to the next task
+            self._completed = False
+            self._task_progress = (0.0, '%')
+            self._start_time = None
+            self._last_documents_processed = 0
+            self._last_processing_time = 0
+
         if not self._start_time:
             self._start_time = time.monotonic()
-            await opensearch.transform.stop_transform(transform_id=transform_id,
-                                              force=force,
-                                              timeout=timeout,
-                                              wait_for_completion=False,
-                                              wait_for_checkpoint=wait_for_checkpoint)
 
         while True:
-            stats_response = await opensearch.transform.get_transform_stats(transform_id=transform_id)
-            state = stats_response["transforms"][0].get("state")
-            transform_stats = stats_response["transforms"][0].get("stats", {})
+            explain_response = await opensearch.plugins.transforms.explain(id=transform_id)
+            # the job has not run yet, so there is no metadata
+            metadata = (explain_response.get(transform_id) or {}).get("transform_metadata") or {}
+            status = metadata.get("status")
+            transform_stats = metadata.get("stats", {})
 
             if (time.monotonic() - self._start_time) > transform_timeout:
                 raise exceptions.BenchmarkAssertionError(
                     f"Transform [{transform_id}] timed out after [{transform_timeout}] seconds. "
                     "Please consider increasing the timeout in the workload.")
 
-            if state == "failed":
-                failure_reason = stats_response["transforms"][0].get("reason", "unknown")
+            if status == "failed":
+                failure_reason = metadata.get("failure_reason") or "unknown"
                 raise exceptions.BenchmarkAssertionError(
                     f"Transform [{transform_id}] failed with [{failure_reason}].")
-            elif state == "stopped" or wait_for_completion is False:
+            elif status in self.FINISHED_STATUSES or wait_for_completion is False:
                 self._completed = True
                 self._task_progress = (1.0, '%')
-            else:
-                self._task_progress = (stats_response["transforms"][0].get("checkpointing", {}).get("next", {}).get(
-                    "checkpoint_progress", {}).get("percent_complete", 0.0) / 100.0, '%')
 
             documents_processed = transform_stats.get("documents_processed", 0)
-            processing_time = transform_stats.get("search_time_in_ms", 0)
-            processing_time += transform_stats.get("processing_time_in_ms", 0)
-            processing_time += transform_stats.get("index_time_in_ms", 0)
+            processing_time = transform_stats.get("search_time_in_millis", 0)
+            processing_time += transform_stats.get("index_time_in_millis", 0)
             documents_processed_delta = documents_processed - self._last_documents_processed
             processing_time_delta = processing_time - self._last_processing_time
 
@@ -2672,7 +2673,7 @@ class WaitForTransform(Runner):
             if self._completed or (documents_processed_delta > 5000 and processing_time_delta > 500):
                 stats = {
                     "transform-id": transform_id,
-                    "weight": transform_stats.get("documents_processed", 0),
+                    "weight": documents_processed,
                     "unit": "docs",
                     "success": True
                 }
@@ -2702,9 +2703,8 @@ class DeleteTransform(Runner):
     @time_func
     async def __call__(self, opensearch, params):
         transform_id = mandatory(params, "transform-id", self)
-        force = params.get("force", False)
         # we don't want to fail if a job does not exist, thus we ignore 404s.
-        await opensearch.transform.delete_transform(transform_id=transform_id, force=force, ignore=[404])
+        await opensearch.plugins.transforms.delete(id=transform_id, params={"ignore": [404]})
 
     def __repr__(self, *args, **kwargs):
         return "delete-transform"
