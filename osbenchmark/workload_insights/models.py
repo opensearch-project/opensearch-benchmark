@@ -99,7 +99,46 @@ class DateStats(FieldStats):
 
 # Validation picks the most specific model first and falls back to the basic FieldStats, so that a serialized result can be loaded
 # back. A new type specific model has to be added here, before FieldStats.
-AnyFieldStats = Annotated[Union[NumericStats, KeywordStats, DateStats, FieldStats], Field(union_mode="left_to_right")]
+class TextStats(FieldStats):
+    """
+    Statistics of text fields. Counted per value. No real values are copied.
+
+    :param length: The distribution of the number of characters of the values.
+    :param token_count: The distribution of the number of tokens (words) of the values. The tokens are approximated, as the analyzer of
+                        the field is not applied.
+    """
+    type: Literal["text", "match_only_text"]
+    length: Optional[CountStats] = None
+    token_count: Optional[CountStats] = None
+
+
+class BooleanStats(FieldStats):
+    """
+    Statistics of boolean fields. Counted per value.
+
+    :param true_ratio: The ratio of the values that are true. None if the field has no valid value.
+    """
+    type: Literal["boolean"]
+    true_ratio: Optional[float] = None
+
+
+class IpStats(FieldStats):
+    """
+    Statistics of ip fields. Counted per value.
+
+    :param ipv4_ratio: The ratio of the values that are IPv4 addresses. IPv4-mapped IPv6 addresses count as IPv4, as OpenSearch indexes
+                       them. None if the field has no valid value.
+    :param ipv6_ratio: The ratio of the values that are IPv6 addresses. None if the field has no valid value.
+    :param cardinality: The number of distinct addresses.
+    """
+    type: Literal["ip"]
+    ipv4_ratio: Optional[float] = None
+    ipv6_ratio: Optional[float] = None
+    cardinality: int = 0
+
+
+AnyFieldStats = Annotated[Union[NumericStats, KeywordStats, DateStats, TextStats, BooleanStats, IpStats, FieldStats],
+                         Field(union_mode="left_to_right")]
 
 
 class AnalyzerResult(_Model):

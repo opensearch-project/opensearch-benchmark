@@ -9,33 +9,77 @@
 import pytest
 
 from osbenchmark.workload_insights.analyzers import ANALYZERS, analyze, create_analyzer
-from osbenchmark.workload_insights.analyzers.base import Analyzer
+from osbenchmark.workload_insights.analyzers.base import Analyzer, CountAccumulator
+from osbenchmark.workload_insights.analyzers.boolean import BooleanAnalyzer
 from osbenchmark.workload_insights.analyzers.date import DateAnalyzer
+from osbenchmark.workload_insights.analyzers.ip import IpAnalyzer
 from osbenchmark.workload_insights.analyzers.keyword import KeywordAnalyzer
 from osbenchmark.workload_insights.analyzers.numeric import NumericAnalyzer
+from osbenchmark.workload_insights.analyzers.text import TextAnalyzer
 
 
 class TestBaseAnalyzer:
     def test_counts_per_document(self):
-        stats = Analyzer().analyze("text", {}, [["a"], [], ["b", "c"], []])
+        stats = Analyzer().analyze("binary", {}, [["a"], [], ["b", "c"], []])
 
-        assert stats.type == "text"
+        assert stats.type == "binary"
         assert stats.sample_size == 4
         assert stats.null_ratio == 0.5
         # documents that have the field: one with a single value, one with an array of two
         assert stats.values_per_doc.min == 1 and stats.values_per_doc.max == 2 and stats.values_per_doc.mean == 1.5
 
     def test_values_per_doc_is_only_set_for_arrays(self):
-        assert Analyzer().analyze("text", {}, [["a"], ["b"]]).values_per_doc is None
+        assert Analyzer().analyze("binary", {}, [["a"], ["b"]]).values_per_doc is None
 
     def test_without_samples(self):
-        stats = Analyzer().analyze("text", {}, [])
+        stats = Analyzer().analyze("binary", {}, [])
 
         assert stats.sample_size == 0
         assert stats.null_ratio == 0.0
 
     def test_all_values_missing(self):
-        assert Analyzer().analyze("text", {}, [[], []]).null_ratio == 1.0
+        assert Analyzer().analyze("binary", {}, [[], []]).null_ratio == 1.0
+
+
+class TestCountAccumulator:
+    def test_minimum_maximum_and_mean(self):
+        accumulator = CountAccumulator()
+        for value in (4, 1, 7):
+            accumulator.add(value)
+
+        stats = accumulator.stats()
+
+        assert (stats.min, stats.max, stats.mean) == (1.0, 7.0, 4.0)
+
+    def test_no_numbers(self):
+        assert CountAccumulator().stats() is None
+
+    def test_zero_is_a_number(self):
+        accumulator = CountAccumulator()
+        accumulator.add(0)
+
+        assert (accumulator.stats().min, accumulator.stats().max) == (0.0, 0.0)
+
+    def test_merging(self):
+        first, second = CountAccumulator(), CountAccumulator()
+        first.add(2)
+        second.add(10)
+        second.add(0)
+
+        first.merge(second)
+
+        stats = first.stats()
+        assert (stats.min, stats.max, stats.mean) == (0.0, 10.0, 4.0)
+
+    def test_merging_with_an_empty_accumulator(self):
+        first, empty = CountAccumulator(), CountAccumulator()
+        first.add(3)
+
+        first.merge(empty)
+        empty.merge(first)
+
+        assert first.stats() == empty.stats()
+        assert (first.stats().min, first.stats().max) == (3.0, 3.0)
 
 
 class TestNumericAnalyzer:
@@ -285,6 +329,148 @@ class TestDateAnalyzer:
         assert stats.min is None and stats.granularity is None
 
 
+class TestTextAnalyzer:
+    def test_length_and_token_count(self):
+        stats = TextAnalyzer().analyze("text", {}, [["hello world"], ["one"], ["a b c d"]])
+
+        assert (stats.length.min, stats.length.max) == (3.0, 11.0)
+        assert stats.length.mean == pytest.approx((11 + 3 + 7) / 3)
+        assert (stats.token_count.min, stats.token_count.max, stats.token_count.mean) == (1.0, 4.0, pytest.approx(7 / 3))
+
+    def test_every_value_of_an_array_counts(self):
+        stats = TextAnalyzer().analyze("text", {}, [["ab", "abcd"], []])
+
+        assert stats.sample_size == 2 and stats.null_ratio == 0.5
+        assert stats.values_per_doc.max == 2
+        assert (stats.length.min, stats.length.max, stats.length.mean) == (2.0, 4.0, 3.0)
+
+    def test_punctuation_and_unicode(self):
+        stats = TextAnalyzer().analyze("text", {}, [["Hello, world! It's 42."], ["naïve café"], ["!!!"]])
+
+        # Hello, world, It, s, 42 / naïve, café / none
+        assert (stats.token_count.min, stats.token_count.max) == (0.0, 5.0)
+
+    def test_numbers_and_booleans_are_counted_as_their_string_form(self):
+        stats = TextAnalyzer().analyze("text", {}, [[12345], [True], [1.5]])
+
+        assert (stats.length.min, stats.length.max) == (3.0, 5.0)
+
+    def test_objects_arrays_and_null_are_ignored(self):
+        stats = TextAnalyzer().analyze("text", {}, [[{"a": 1}], [["nested"]], [None], ["ok"]])
+
+        assert stats.length.min == 2.0 and stats.length.max == 2.0
+
+    def test_empty_string_is_a_value_of_length_zero(self):
+        stats = TextAnalyzer().analyze("text", {}, [[""], ["a"]])
+
+        assert stats.length.min == 0.0 and stats.token_count.min == 0.0
+
+    def test_no_values(self):
+        stats = TextAnalyzer().analyze("text", {}, [[], []])
+
+        assert stats.length is None and stats.token_count is None and stats.null_ratio == 1.0
+
+    def test_real_values_are_never_copied(self):
+        stats = TextAnalyzer(capture_values=True).analyze("text", {}, [["secret text"]])
+
+        assert "secret" not in stats.model_dump_json()
+
+    def test_match_only_text_gets_text_statistics(self):
+        stats = analyze({"properties": {"f": {"type": "match_only_text"}}}, [{"f": "a b"}]).fields["f"]
+
+        assert stats.type == "match_only_text" and stats.token_count.max == 2.0
+
+
+class TestBooleanAnalyzer:
+    def test_true_ratio(self):
+        stats = BooleanAnalyzer().analyze("boolean", {}, [[True], [True], [False], [True]])
+
+        assert stats.true_ratio == 0.75
+
+    def test_strings_true_and_false_are_booleans(self):
+        stats = BooleanAnalyzer().analyze("boolean", {}, [["true"], ["false"], [True], [False]])
+
+        assert stats.true_ratio == 0.5
+
+    def test_an_empty_string_is_false_as_opensearch_indexes_it(self):
+        stats = BooleanAnalyzer().analyze("boolean", {}, [[True], [""]])
+
+        assert stats.true_ratio == 0.5
+
+    def test_a_string_with_only_whitespace_is_not_a_boolean(self):
+        stats = BooleanAnalyzer().analyze("boolean", {}, [[True], [" "]])
+
+        assert stats.true_ratio == 1.0
+
+    def test_every_value_of_an_array_counts(self):
+        stats = BooleanAnalyzer().analyze("boolean", {}, [[True, True, False], []])
+
+        assert stats.true_ratio == pytest.approx(2 / 3)
+        assert stats.values_per_doc.max == 3 and stats.null_ratio == 0.5
+
+    @pytest.mark.parametrize("invalid", ["yes", "True", 1, 0, 1.0, {"a": True}, ["true"], None])
+    def test_other_values_are_ignored(self, invalid):
+        stats = BooleanAnalyzer().analyze("boolean", {}, [[True], [invalid]])
+
+        assert stats.true_ratio == 1.0
+
+    def test_no_valid_value(self):
+        assert BooleanAnalyzer().analyze("boolean", {}, [["yes"], []]).true_ratio is None
+        assert BooleanAnalyzer().analyze("boolean", {}, []).true_ratio is None
+
+    def test_all_false(self):
+        assert BooleanAnalyzer().analyze("boolean", {}, [[False], ["false"]]).true_ratio == 0.0
+
+
+class TestIpAnalyzer:
+    def test_ratios_and_cardinality(self):
+        stats = IpAnalyzer().analyze("ip", {}, [["10.0.0.1"], ["10.0.0.2"], ["::1"], ["10.0.0.1"]])
+
+        assert stats.ipv4_ratio == 0.75 and stats.ipv6_ratio == 0.25
+        assert stats.cardinality == 3
+
+    def test_an_ipv4_mapped_ipv6_address_is_the_ipv4_address(self):
+        stats = IpAnalyzer().analyze("ip", {}, [["10.0.0.1"], ["::ffff:10.0.0.1"], ["::ffff:a00:1"]])
+
+        assert stats.ipv4_ratio == 1.0 and stats.ipv6_ratio == 0.0
+        assert stats.cardinality == 1
+
+    def test_different_spellings_of_an_ipv6_address_are_one_address(self):
+        stats = IpAnalyzer().analyze("ip", {}, [["2001:db8::1"], ["2001:0db8:0000:0000:0000:0000:0000:0001"], ["2001:DB8::1"]])
+
+        assert stats.cardinality == 1 and stats.ipv6_ratio == 1.0
+
+    def test_every_value_of_an_array_counts(self):
+        stats = IpAnalyzer().analyze("ip", {}, [["10.0.0.1", "::1"], []])
+
+        assert stats.ipv4_ratio == 0.5 and stats.values_per_doc.max == 2 and stats.null_ratio == 0.5
+
+    @pytest.mark.parametrize("invalid", ["not an ip", "10.0.0", "10.0.0.256", "10.0.0.0/24", "", 167772161, None, ["10.0.0.1"]])
+    def test_invalid_values_are_ignored(self, invalid):
+        stats = IpAnalyzer().analyze("ip", {}, [["10.0.0.1"], [invalid]])
+
+        assert stats.ipv4_ratio == 1.0 and stats.cardinality == 1
+
+    def test_no_valid_value(self):
+        stats = IpAnalyzer().analyze("ip", {}, [["nope"], []])
+
+        assert stats.ipv4_ratio is None and stats.ipv6_ratio is None and stats.cardinality == 0
+
+    def test_addresses_are_not_copied_into_the_result(self):
+        stats = IpAnalyzer(capture_values=True).analyze("ip", {}, [["10.0.0.1"]])
+
+        assert "10.0.0.1" not in stats.model_dump_json()
+
+    def test_merging_batches_counts_distinct_addresses_once(self):
+        first, second = IpAnalyzer("ip", {}), IpAnalyzer("ip", {})
+        first.add(["10.0.0.1", "::1"])
+        second.add(["10.0.0.1", "10.0.0.2"])
+
+        first.merge(second)
+
+        assert first.result().cardinality == 3
+
+
 class TestAnalyze:
     MAPPING = {"mappings": {"properties": {
         "count": {"type": "long"},
@@ -296,7 +482,7 @@ class TestAnalyze:
 
     def test_registry_covers_the_supported_types(self):
         assert set(ANALYZERS) == {"long", "integer", "short", "byte", "unsigned_long", "double", "float", "half_float", "scaled_float",
-                                  "keyword", "date", "date_nanos"}
+                                  "keyword", "date", "date_nanos", "text", "match_only_text", "boolean", "ip"}
 
     @pytest.mark.parametrize("field_type", ["half_float", "scaled_float", "unsigned_long"])
     def test_all_numeric_types_get_numeric_statistics(self, field_type):
@@ -331,8 +517,9 @@ class TestAnalyze:
         assert result.fields["count"].mean == 2.0
         assert result.fields["name"].cardinality == 2
         assert result.fields["created"].granularity == "day"
-        # types without an analyzer (yet) only get the basic statistics
         assert result.fields["notes"].type == "text" and result.fields["notes"].null_ratio == 0.5
+        assert result.fields["notes"].length.max == 5
+        # types without an analyzer (yet) only get the basic statistics
         assert result.fields["embedding"].null_ratio == 0.5
 
     def test_real_values_are_only_captured_on_request(self):
@@ -361,11 +548,14 @@ class TestAnalyze:
 class TestIncrementalAnalysis:
     # (field type, mapping definition, one list of values per document)
     CASES = {
-        "base": ("text", {}, [["a"], [], ["b", "c"], [], ["d"]]),
+        "base": ("binary", {}, [["a"], [], ["b", "c"], [], ["d"]]),
         "long": ("long", {}, [[1], [2, 3], [], [9007199254740993], ["4"], ["x"], [5.5]]),
         "double": ("double", {}, [[1.5], [], [2.5, -3.0], ["NaN"], [10 ** 6]]),
         "keyword": ("keyword", {}, [["a", "b"], ["a"], [], [True], ["true"], ["longer"]]),
         "date": ("date", {}, [["2024-01-01T10:20:30Z"], [], [1700000040000], ["2024-02-01"], ["not a date"], ["2024-03-01T00:00:00.5Z"]]),
+        "text": ("text", {}, [["a quick brown fox"], [], ["one", "two words"], [42, True], [{"x": 1}], ["ünïcode wörds"]]),
+        "boolean": ("boolean", {}, [[True], ["false"], [], [True, False], ["yes"], [1]]),
+        "ip": ("ip", {}, [["10.0.0.1"], ["::1", "10.0.0.1"], [], ["::ffff:10.0.0.1"], ["not an ip"], [7], ["2001:db8::1"]]),
     }
 
     @staticmethod
@@ -500,5 +690,5 @@ class TestIncrementalAnalysis:
         assert result.fields["count"].sample_size == 3
 
     def test_create_analyzer_falls_back_to_the_basic_analyzer(self):
-        assert type(create_analyzer("text", {})) is Analyzer  # pylint: disable=unidiomatic-typecheck
+        assert type(create_analyzer("binary", {})) is Analyzer  # pylint: disable=unidiomatic-typecheck
         assert isinstance(create_analyzer("long", {}), NumericAnalyzer)
