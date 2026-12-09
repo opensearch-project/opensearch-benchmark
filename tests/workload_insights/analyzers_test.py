@@ -11,8 +11,10 @@ import pytest
 from osbenchmark.workload_insights.analyzers import ANALYZERS, analyze, create_analyzer
 from osbenchmark.workload_insights.analyzers.base import Analyzer
 from osbenchmark.workload_insights.analyzers.date import DateAnalyzer
+from osbenchmark.workload_insights.analyzers.geo_point import GeoPointAnalyzer
 from osbenchmark.workload_insights.analyzers.keyword import KeywordAnalyzer
 from osbenchmark.workload_insights.analyzers.numeric import NumericAnalyzer
+from osbenchmark.workload_insights.analyzers.vector import KnnVectorAnalyzer, SparseVectorAnalyzer
 
 
 class TestBaseAnalyzer:
@@ -285,6 +287,234 @@ class TestDateAnalyzer:
         assert stats.min is None and stats.granularity is None
 
 
+class TestGeoPointAnalyzer:
+    @staticmethod
+    def _box(*points):
+        return GeoPointAnalyzer().analyze("geo_point", {}, [[point] for point in points]).bounding_box
+
+    def test_bounding_box_of_points(self):
+        box = self._box({"lat": 10.0, "lon": 20.0}, {"lat": -5.5, "lon": 30.0}, {"lat": 7.0, "lon": -45.25})
+
+        assert (box.min_lat, box.max_lat, box.min_lon, box.max_lon) == (-5.5, 10.0, -45.25, 30.0)
+
+    def test_an_array_is_longitude_then_latitude(self):
+        box = self._box([10.0, 50.0])
+
+        assert (box.min_lat, box.max_lat, box.min_lon, box.max_lon) == (50.0, 50.0, 10.0, 10.0)
+
+    def test_a_string_is_latitude_then_longitude(self):
+        box = self._box("50.0,10.0", " 51.5 , -0.25 ")
+
+        assert (box.min_lat, box.max_lat, box.min_lon, box.max_lon) == (50.0, 51.5, -0.25, 10.0)
+
+    def test_well_known_text_is_longitude_then_latitude(self):
+        box = self._box("POINT (10.0 50.0)", "point(11 51 100)")
+
+        assert (box.min_lat, box.max_lat, box.min_lon, box.max_lon) == (50.0, 51.0, 10.0, 11.0)
+
+    def test_geojson_point(self):
+        box = self._box({"type": "Point", "coordinates": [10.0, 50.0]})
+
+        assert (box.min_lat, box.min_lon) == (50.0, 10.0)
+
+    def test_geohash(self):
+        box = self._box("u4pruydqqvj")
+
+        assert box.min_lat == pytest.approx(57.64911, abs=1e-4) and box.min_lon == pytest.approx(10.40744, abs=1e-4)
+
+    def test_an_array_of_altitude_is_ignored(self):
+        box = self._box([10.0, 50.0, 1234.5])
+
+        assert (box.min_lat, box.min_lon) == (50.0, 10.0)
+
+    def test_numbers_as_strings_are_accepted_in_objects(self):
+        box = self._box({"lat": "40.5", "lon": "-70"})
+
+        assert (box.min_lat, box.min_lon) == (40.5, -70.0)
+
+    def test_an_object_with_a_geohash(self):
+        box = self._box({"geohash": "u4pruydqqvj"})
+
+        assert box.min_lat == pytest.approx(57.64911, abs=1e-4) and box.min_lon == pytest.approx(10.40744, abs=1e-4)
+
+    def test_a_geohash_is_the_bottom_left_corner_of_its_cell_as_opensearch_indexes_it(self):
+        # the cell of "u4" spans latitudes 56.25 to 61.875 and longitudes 0 to 11.25
+        for geohash in ("u4", {"geohash": "u4"}):
+            box = self._box(geohash)
+
+            assert (box.min_lat, box.min_lon) == (56.25, 0.0)
+
+    def test_only_the_first_twelve_characters_of_a_geohash_count(self):
+        assert self._box("u4pruydqqvjb") == self._box("u4pruydqqvjbzzzz-")
+
+    def test_an_altitude_is_accepted_in_strings_and_wkt(self):
+        for value in ("5.5,6.5,100", "5.5, 6.5 , -3.25", "POINT (6.5 5.5 100)", "POINT Z (6.5 5.5 100)", "point(6.5 5.5)"):
+            box = self._box(value)
+
+            assert (box.min_lat, box.min_lon) == (5.5, 6.5), value
+
+    def test_trailing_empty_parts_of_a_string_are_dropped_like_opensearch_does(self):
+        box = self._box("5.5,6.5,")
+
+        assert (box.min_lat, box.min_lon) == (5.5, 6.5)
+
+    @pytest.mark.parametrize("invalid", [
+        {"lat": 91, "lon": 0}, {"lat": 0, "lon": 181}, {"lat": -90.1, "lon": 0}, {"lat": "x", "lon": 0}, {"lat": 1}, {"lat": None, "lon": 1},
+        {"lat": True, "lon": 1}, {"lat": float("nan"), "lon": 0}, [1], [], ["a", "b"], [0, 200], "x,y", "POINT EMPTY", "POINT (1)",
+        "not a point!", "", " ", "ailo", 5, 1.5, True, {"type": "Polygon", "coordinates": [[0, 0]]},
+        {"lat": 10 ** 400, "lon": 0}, {"lat": 0, "lon": -10 ** 400}, [10 ** 400, 0], [0, 10 ** 400],
+        # OpenSearch rejects these
+        "5,6,x", "5,6,7,8", ",", "U4PRUYDQQVJ", " u4pruydqqvj", "u4pruydqqvj ", "POINT (10 20 garbage)", "POINT (10)",
+        [5, 6, 7, 8], ["10", "50"], [10, "50"], [10, 50, "5"], [True, False],
+        {"lat": 5, "lon": 6, "extra": 1}, {"lat": 5, "lon": 6, "geohash": "u4pruydqqvj"}, {"geohash": 5}, {"geohash": "U4"},
+        {"geohash": "u4pruydqqvj", "extra": 1}, {"type": "Point", "coordinates": ["10", "50"]}, {"type": "Point", "coordinates": [10, 50, 1, 2]},
+        {"type": "Point", "coordinates": [10, 50], "extra": 1}, {"type": "Point", "coordinates": "10,50"}, {"type": 5, "coordinates": [10, 50]}])
+    def test_invalid_values_are_ignored(self, invalid):
+        box = GeoPointAnalyzer().analyze("geo_point", {}, [[{"lat": 1.0, "lon": 2.0}], [invalid]]).bounding_box
+
+        assert (box.min_lat, box.max_lat, box.min_lon, box.max_lon) == (1.0, 1.0, 2.0, 2.0)
+
+    def test_limits_of_the_valid_range(self):
+        box = self._box({"lat": 90, "lon": 180}, {"lat": -90, "lon": -180})
+
+        assert (box.min_lat, box.max_lat, box.min_lon, box.max_lon) == (-90.0, 90.0, -180.0, 180.0)
+
+    def test_every_point_of_an_array_of_points_counts(self):
+        stats = GeoPointAnalyzer().analyze("geo_point", {}, [[{"lat": 1, "lon": 2}, {"lat": 3, "lon": 4}], []])
+
+        assert stats.values_per_doc.max == 2 and stats.null_ratio == 0.5
+        assert (stats.bounding_box.min_lat, stats.bounding_box.max_lat) == (1.0, 3.0)
+
+    def test_no_valid_point(self):
+        assert GeoPointAnalyzer().analyze("geo_point", {}, [["nope"], []]).bounding_box is None
+        assert GeoPointAnalyzer().analyze("geo_point", {}, []).bounding_box is None
+
+    def test_merging_batches_extends_the_box(self):
+        first, second = GeoPointAnalyzer("geo_point", {}), GeoPointAnalyzer("geo_point", {})
+        first.add([{"lat": 1, "lon": 1}])
+        second.add([{"lat": 5, "lon": -5}])
+
+        first.merge(second)
+
+        box = first.result().bounding_box
+        assert (box.min_lat, box.max_lat, box.min_lon, box.max_lon) == (1.0, 5.0, -5.0, 1.0)
+
+    def test_merging_into_an_analyzer_without_points(self):
+        first, second = GeoPointAnalyzer("geo_point", {}), GeoPointAnalyzer("geo_point", {})
+        second.add([{"lat": 5, "lon": -5}])
+
+        first.merge(second)
+
+        assert first.result().bounding_box.min_lat == 5.0
+
+
+class TestKnnVectorAnalyzer:
+    def test_dimension_and_value_range(self):
+        stats = KnnVectorAnalyzer().analyze("knn_vector", {"dimension": 3}, [[[0.5, -1.0, 2.0]], [[1, 2, 3]]])
+
+        assert stats.dimension == 3
+        assert (stats.min_value, stats.max_value) == (-1.0, 3.0)
+
+    def test_the_dimension_of_the_mapping_wins(self):
+        assert KnnVectorAnalyzer().analyze("knn_vector", {"dimension": 8}, [[[1.0, 2.0]]]).dimension == 8
+
+    def test_without_a_dimension_in_the_mapping_the_most_frequent_length_is_used(self):
+        stats = KnnVectorAnalyzer().analyze("knn_vector", {}, [[[1.0, 2.0]], [[1.0, 2.0, 3.0]], [[0.0, 0.0]]])
+
+        assert stats.dimension == 2
+
+    def test_a_vector_is_one_value(self):
+        stats = KnnVectorAnalyzer().analyze("knn_vector", {}, [[[1.0] * 768], [[2.0] * 768]])
+
+        assert stats.sample_size == 2 and stats.values_per_doc is None and stats.dimension == 768
+
+    @pytest.mark.parametrize("invalid", ["1,2,3", 5, None, {"a": 1}, [], [1.0, "x"], [1.0, None], [1.0, True], [float("nan")], [float("inf")], [1.0, 10 ** 400], [-10 ** 400]])
+    def test_invalid_vectors_are_ignored(self, invalid):
+        stats = KnnVectorAnalyzer().analyze("knn_vector", {}, [[[1.0, 2.0]], [invalid]])
+
+        assert stats.dimension == 2 and (stats.min_value, stats.max_value) == (1.0, 2.0)
+
+    def test_no_valid_vector(self):
+        stats = KnnVectorAnalyzer().analyze("knn_vector", {}, [["x"], []])
+
+        assert stats.dimension is None and stats.min_value is None and stats.max_value is None
+
+    def test_the_dimension_of_the_mapping_is_reported_without_vectors(self):
+        assert KnnVectorAnalyzer().analyze("knn_vector", {"dimension": 4}, []).dimension == 4
+
+    def test_merging_batches(self):
+        first, second = KnnVectorAnalyzer("knn_vector", {}), KnnVectorAnalyzer("knn_vector", {})
+        first.add([[1.0, 2.0]])
+        second.add([[-3.0, 9.0]])
+        second.add([[0.0, 1.0]])
+
+        first.merge(second)
+
+        stats = first.result()
+        assert (stats.dimension, stats.min_value, stats.max_value) == (2, -3.0, 9.0)
+
+
+class TestSparseVectorAnalyzer:
+    def test_non_zero_count_and_weight_range(self):
+        stats = SparseVectorAnalyzer().analyze("sparse_vector", {}, [[{"a": 1.5, "b": 0.0, "c": 3}], [{"d": -0.5}]])
+
+        assert (stats.non_zero_count.min, stats.non_zero_count.max, stats.non_zero_count.mean) == (1.0, 2.0, 1.5)
+        assert (stats.min_value, stats.max_value) == (-0.5, 3.0)
+
+    def test_a_vector_is_one_value(self):
+        stats = SparseVectorAnalyzer().analyze("sparse_vector", {}, [[{"a": 1, "b": 2, "c": 3}], []])
+
+        assert stats.values_per_doc is None and stats.null_ratio == 0.5
+
+    def test_an_empty_object_is_a_vector_without_entries(self):
+        stats = SparseVectorAnalyzer().analyze("sparse_vector", {}, [[{}], [{"a": 1.0}]])
+
+        assert (stats.non_zero_count.min, stats.non_zero_count.max) == (0.0, 1.0)
+        assert (stats.min_value, stats.max_value) == (1.0, 1.0)
+
+    @pytest.mark.parametrize("invalid", ["a:1", 5, None, [1.0], {"a": "x"}, {"a": True}, {"a": float("inf")}, {"a": 10 ** 400}, {"a": -10 ** 400}, {"a": [1.0]},
+                                         {"a": {"b": 1}}, {"a": "inf"}, {"a": ""}])
+    def test_invalid_vectors_are_ignored(self, invalid):
+        stats = SparseVectorAnalyzer().analyze("sparse_vector", {}, [[{"a": 2.0}], [invalid]])
+
+        assert stats.non_zero_count.max == 1.0 and (stats.min_value, stats.max_value) == (2.0, 2.0)
+
+    def test_null_weights_are_skipped_like_opensearch_does(self):
+        stats = SparseVectorAnalyzer().analyze("sparse_vector", {}, [[{"a": 0.5, "b": None, "c": 2.0}], [{"d": None}]])
+
+        assert (stats.non_zero_count.min, stats.non_zero_count.max, stats.non_zero_count.mean) == (0.0, 2.0, 1.0)
+        assert (stats.min_value, stats.max_value) == (0.5, 2.0)
+
+    def test_weights_can_be_numbers_as_strings(self):
+        stats = SparseVectorAnalyzer().analyze("sparse_vector", {}, [[{"a": "0.5", "b": 2, "c": "3e0"}]])
+
+        assert stats.non_zero_count.max == 3.0 and (stats.min_value, stats.max_value) == (0.5, 3.0)
+
+    def test_no_valid_vector(self):
+        stats = SparseVectorAnalyzer().analyze("sparse_vector", {}, [["x"], []])
+
+        assert stats.non_zero_count is None and stats.min_value is None and stats.max_value is None
+
+    def test_merging_batches(self):
+        first, second = SparseVectorAnalyzer("sparse_vector", {}), SparseVectorAnalyzer("sparse_vector", {})
+        first.add([{"a": 1.0}])
+        second.add([{"b": 5.0, "c": 0.0, "d": -2.0}])
+
+        first.merge(second)
+
+        stats = first.result()
+        assert (stats.non_zero_count.min, stats.non_zero_count.max, stats.non_zero_count.mean) == (1.0, 2.0, 1.5)
+        assert (stats.min_value, stats.max_value) == (-2.0, 5.0)
+
+    def test_merging_into_an_analyzer_without_vectors(self):
+        first, second = SparseVectorAnalyzer("sparse_vector", {}), SparseVectorAnalyzer("sparse_vector", {})
+        second.add([{"b": 5.0}])
+
+        first.merge(second)
+
+        assert first.result().non_zero_count.max == 1.0
+
+
 class TestAnalyze:
     MAPPING = {"mappings": {"properties": {
         "count": {"type": "long"},
@@ -296,7 +526,7 @@ class TestAnalyze:
 
     def test_registry_covers_the_supported_types(self):
         assert set(ANALYZERS) == {"long", "integer", "short", "byte", "unsigned_long", "double", "float", "half_float", "scaled_float",
-                                  "keyword", "date", "date_nanos"}
+                                  "keyword", "date", "date_nanos", "geo_point", "knn_vector", "sparse_vector"}
 
     @pytest.mark.parametrize("field_type", ["half_float", "scaled_float", "unsigned_long"])
     def test_all_numeric_types_get_numeric_statistics(self, field_type):
@@ -331,9 +561,26 @@ class TestAnalyze:
         assert result.fields["count"].mean == 2.0
         assert result.fields["name"].cardinality == 2
         assert result.fields["created"].granularity == "day"
+        assert result.fields["embedding"].null_ratio == 0.5 and result.fields["embedding"].dimension == 2
+        assert (result.fields["embedding"].min_value, result.fields["embedding"].max_value) == (0.1, 0.2)
         # types without an analyzer (yet) only get the basic statistics
         assert result.fields["notes"].type == "text" and result.fields["notes"].null_ratio == 0.5
-        assert result.fields["embedding"].null_ratio == 0.5
+
+    def test_geo_points_and_vectors_are_analyzed_through_the_flattener(self):
+        mapping = {"properties": {"loc": {"type": "geo_point"}, "emb": {"type": "knn_vector", "dimension": 2}, "sp": {"type": "sparse_vector"}}}
+        docs = [
+            {"loc": [{"lat": 1, "lon": 2}, "3,4"], "emb": [0.5, 1.5], "sp": {"a": 1.0, "b": 2.0}},
+            {"loc": [10.0, 20.0], "emb": [-1.0, 0.0], "sp": {"c": 0.5}},
+            {},
+        ]
+
+        fields = analyze(mapping, docs).fields
+
+        assert fields["loc"].values_per_doc.max == 2 and fields["loc"].null_ratio == pytest.approx(1 / 3)
+        assert (fields["loc"].bounding_box.min_lat, fields["loc"].bounding_box.max_lat) == (1.0, 20.0)
+        assert fields["emb"].dimension == 2 and fields["emb"].values_per_doc is None
+        assert (fields["emb"].min_value, fields["emb"].max_value) == (-1.0, 1.5)
+        assert fields["sp"].non_zero_count.max == 2.0
 
     def test_real_values_are_only_captured_on_request(self):
         docs = [{"name": "secret"}]
@@ -366,6 +613,9 @@ class TestIncrementalAnalysis:
         "double": ("double", {}, [[1.5], [], [2.5, -3.0], ["NaN"], [10 ** 6]]),
         "keyword": ("keyword", {}, [["a", "b"], ["a"], [], [True], ["true"], ["longer"]]),
         "date": ("date", {}, [["2024-01-01T10:20:30Z"], [], [1700000040000], ["2024-02-01"], ["not a date"], ["2024-03-01T00:00:00.5Z"]]),
+        "geo_point": ("geo_point", {}, [[{"lat": 10, "lon": 20}], [], [[30.5, -40.25], "u4pruydqqvj"], ["POINT (1 2)"], [{"lat": 99, "lon": 0}], ["x"]]),
+        "knn_vector": ("knn_vector", {}, [[[0.5, -1.0, 2.0]], [], [[1, 2, 3], [4, 5, 6]], [[1.0]], ["not a vector"], [[float("nan")]]]),
+        "sparse_vector": ("sparse_vector", {}, [[{"a": 1.5, "b": 0.0}], [], [{"c": 2.0, "d": 0.25, "e": 4}], [{}], ["no"], [{"f": "x"}]]),
     }
 
     @staticmethod
