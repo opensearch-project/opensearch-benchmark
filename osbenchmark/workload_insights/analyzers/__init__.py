@@ -13,10 +13,12 @@ from osbenchmark.workload_insights.analyzers.base import Analyzer
 from osbenchmark.workload_insights.analyzers.boolean import BooleanAnalyzer
 from osbenchmark.workload_insights.analyzers.date import DateAnalyzer
 from osbenchmark.workload_insights.analyzers.flatten import Flattener, log_skipped_fields
+from osbenchmark.workload_insights.analyzers.geo_point import GeoPointAnalyzer
 from osbenchmark.workload_insights.analyzers.ip import IpAnalyzer
 from osbenchmark.workload_insights.analyzers.keyword import KeywordAnalyzer
 from osbenchmark.workload_insights.analyzers.numeric import NumericAnalyzer
 from osbenchmark.workload_insights.analyzers.text import TextAnalyzer
+from osbenchmark.workload_insights.analyzers.vector import KnnVectorAnalyzer, SparseVectorAnalyzer
 from osbenchmark.workload_insights.models import AnalyzerResult
 
 # Maps a mapping type to its analyzer. Types without an analyzer (yet) get the basic statistics (type, sample_size, null_ratio).
@@ -37,6 +39,9 @@ ANALYZERS = {
     "match_only_text": TextAnalyzer,
     "boolean": BooleanAnalyzer,
     "ip": IpAnalyzer,
+    "geo_point": GeoPointAnalyzer,
+    "knn_vector": KnnVectorAnalyzer,
+    "sparse_vector": SparseVectorAnalyzer,
 }
 
 
