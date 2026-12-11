@@ -99,7 +99,54 @@ class DateStats(FieldStats):
 
 # Validation picks the most specific model first and falls back to the basic FieldStats, so that a serialized result can be loaded
 # back. A new type specific model has to be added here, before FieldStats.
-AnyFieldStats = Annotated[Union[NumericStats, KeywordStats, DateStats, FieldStats], Field(union_mode="left_to_right")]
+class BoundingBox(_Model):
+    """The smallest box around geo points, in degrees. A box around points on both sides of the antimeridian spans the globe."""
+    min_lat: float
+    max_lat: float
+    min_lon: float
+    max_lon: float
+
+
+class GeoPointStats(FieldStats):
+    """
+    Statistics of geo_point fields. Counted per point, so every point of an array of points counts.
+
+    :param bounding_box: The smallest box around all valid points. None if the field has no valid point.
+    """
+    type: Literal["geo_point"]
+    bounding_box: Optional[BoundingBox] = None
+
+
+class KnnVectorStats(FieldStats):
+    """
+    Statistics of knn_vector fields. A vector is one value.
+
+    :param dimension: The dimension of the mapping, or the most frequent length of the vectors if the mapping does not define it.
+    :param min_value: The smallest component of all vectors.
+    :param max_value: The largest component of all vectors.
+    """
+    type: Literal["knn_vector"]
+    dimension: Optional[int] = None
+    min_value: Optional[float] = None
+    max_value: Optional[float] = None
+
+
+class SparseVectorStats(FieldStats):
+    """
+    Statistics of sparse_vector fields. A vector is one value.
+
+    :param non_zero_count: The distribution of the number of entries with a weight other than zero per vector.
+    :param min_value: The smallest weight of all vectors.
+    :param max_value: The largest weight of all vectors.
+    """
+    type: Literal["sparse_vector"]
+    non_zero_count: Optional[CountStats] = None
+    min_value: Optional[float] = None
+    max_value: Optional[float] = None
+
+
+AnyFieldStats = Annotated[Union[NumericStats, KeywordStats, DateStats, GeoPointStats, KnnVectorStats, SparseVectorStats, FieldStats],
+                         Field(union_mode="left_to_right")]
 
 
 class AnalyzerResult(_Model):
