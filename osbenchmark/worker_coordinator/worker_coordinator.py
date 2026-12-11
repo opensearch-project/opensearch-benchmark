@@ -2301,9 +2301,9 @@ class ThroughputCalculator:
         """
 
         samples_per_task = {}
-        # first we group all samples by task (operation).
+        # first we group all samples by task (operation). Key by task name: hashing a Task for every sample is comparatively expensive.
         for sample in samples:
-            k = sample.task
+            k = sample.task.name
             if k not in samples_per_task:
                 samples_per_task[k] = []
             samples_per_task[k].append(sample)
@@ -2312,12 +2312,12 @@ class ThroughputCalculator:
         # with open("raw_samples_new.csv", "a") as sample_log:
         # print("client_id,absolute_time,relative_time,operation,sample_type,total_ops,time_period", file=sample_log)
         for k, v in samples_per_task.items():
-            task = k
+            task = v[0].task
             if task not in global_throughput:
                 global_throughput[task] = []
             # sort all samples by time
-            if task in self.task_stats:
-                samples = itertools.chain(v, self.task_stats[task].unprocessed)
+            if k in self.task_stats:
+                samples = itertools.chain(v, self.task_stats[k].unprocessed)
             else:
                 samples = v
             current_samples = sorted(samples, key=lambda s: s.absolute_time)
@@ -2326,22 +2326,22 @@ class ThroughputCalculator:
             # only transform the values into the expected structure.
             first_sample = current_samples[0]
             if first_sample.throughput is None:
-                task_throughput = self.calculate_task_throughput(task, current_samples, bucket_interval_secs)
+                task_throughput = self.calculate_task_throughput(k, current_samples, bucket_interval_secs)
             else:
                 task_throughput = self.map_task_throughput(current_samples)
             global_throughput[task].extend(task_throughput)
 
         return global_throughput
 
-    def calculate_task_throughput(self, task, current_samples, bucket_interval_secs):
+    def calculate_task_throughput(self, task_name, current_samples, bucket_interval_secs):
         task_throughput = []
 
-        if task not in self.task_stats:
+        if task_name not in self.task_stats:
             first_sample = current_samples[0]
-            self.task_stats[task] = ThroughputCalculator.TaskStats(bucket_interval=bucket_interval_secs,
-                                                                   sample_type=first_sample.sample_type,
-                                                                   start_time=first_sample.absolute_time - first_sample.time_period)
-        current = self.task_stats[task]
+            self.task_stats[task_name] = ThroughputCalculator.TaskStats(bucket_interval=bucket_interval_secs,
+                                                                        sample_type=first_sample.sample_type,
+                                                                        start_time=first_sample.absolute_time - first_sample.time_period)
+        current = self.task_stats[task_name]
         count = current.total_count
         last_sample = None
         for sample in current_samples:
