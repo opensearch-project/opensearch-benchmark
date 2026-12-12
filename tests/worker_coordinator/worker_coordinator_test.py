@@ -2135,6 +2135,28 @@ class AsyncExecutorHelperMethodsTests(TestCase):
         self.sampler.add.assert_called_once()
         self.profile_sampler.add.assert_not_called()
 
+    def test_process_results_reports_progress_as_a_pair_when_the_runner_completes(self):
+        """The progress of the sample that completes a task is a (value, unit) pair, which the progress message reads."""
+        result_data = {
+            "absolute_processing_start": time.time(),
+            "request_start": 10.0, "request_end": 11.0,
+            "client_request_start": 9.9, "client_request_end": 11.1,
+            "processing_start": 9.8, "processing_end": 11.2,
+            "total_ops": 100, "total_ops_unit": "docs",
+            "request_meta_data": {"success": True}, "throughput_throttled": True
+        }
+        self.executor.runner = mock.Mock(completed=True, task_progress=(0.5, '%'))
+        self.executor.task_completes_parent = False
+        self.executor.sample_type = metrics.SampleType.Normal
+        self.executor.expected_scheduled_time = 0
+
+        completed = self.executor._process_results(
+            result_data, total_start=5.0, client_state=True, task_progress=(0.8, '%')
+        )
+
+        self.assertTrue(completed)
+        self.assertEqual((1.0, '%'), self.sampler.add.call_args.args[14])
+
     def test_process_results_with_inactive_client(self):
         """Test _process_results does not add a sample for an inactive client."""
         result_data = {
