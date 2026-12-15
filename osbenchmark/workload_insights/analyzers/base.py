@@ -12,6 +12,39 @@ from typing import Any, Dict, List, Optional
 from osbenchmark.workload_insights.models import CountStats, FieldStats
 
 
+class CountAccumulator:
+    """
+    Accumulates numbers (counts or lengths) in constant memory and reports their minimum, maximum and mean.
+    """
+
+    def __init__(self):
+        self.count = 0
+        self.total = 0
+        self.min: Optional[int] = None
+        self.max: Optional[int] = None
+
+    def add(self, value: int) -> None:
+        self.count += 1
+        self.total += value
+        self.min = value if self.min is None else min(self.min, value)
+        self.max = value if self.max is None else max(self.max, value)
+
+    def merge(self, other: "CountAccumulator") -> None:
+        """Adds the numbers that another accumulator has seen."""
+        if not other.count:
+            return
+        self.count += other.count
+        self.total += other.total
+        self.min = other.min if self.min is None else min(self.min, other.min)
+        self.max = other.max if self.max is None else max(self.max, other.max)
+
+    def stats(self) -> Optional[CountStats]:
+        """:return: The statistics of the numbers, or None if there are none."""
+        if not self.count:
+            return None
+        return CountStats(min=self.min, max=self.max, mean=self.total / self.count)
+
+
 class Analyzer:
     """
     Base class of the per-field analyzers.
@@ -37,11 +70,8 @@ class Analyzer:
         self.capture_values = capture_values
         self.logger = logging.getLogger(__name__)
         self._sample_size = 0
-        # the documents in which the field has values, and the number of values in these documents
-        self._docs_with_values = 0
-        self._min_values = 0
-        self._max_values = 0
-        self._total_values = 0
+        # the number of values in the documents in which the field has values
+        self._values_per_doc = CountAccumulator()
 
     def add(self, values: List[Any]) -> None:
         """
@@ -51,11 +81,7 @@ class Analyzer:
         """
         self._sample_size += 1
         if values:
-            count = len(values)
-            self._min_values = count if not self._docs_with_values else min(self._min_values, count)
-            self._max_values = max(self._max_values, count)
-            self._total_values += count
-            self._docs_with_values += 1
+            self._values_per_doc.add(len(values))
             self._add_values(values)
 
     def merge(self, other: "Analyzer") -> None:
@@ -67,11 +93,7 @@ class Analyzer:
                             (other.field_type, type(other).__name__, type(self).__name__))
         # pylint: disable=protected-access
         self._sample_size += other._sample_size
-        if other._docs_with_values:
-            self._min_values = other._min_values if not self._docs_with_values else min(self._min_values, other._min_values)
-            self._max_values = max(self._max_values, other._max_values)
-            self._total_values += other._total_values
-            self._docs_with_values += other._docs_with_values
+        self._values_per_doc.merge(other._values_per_doc)
         self._merge_values(other)
 
     def result(self) -> FieldStats:
@@ -101,10 +123,9 @@ class Analyzer:
         """Hook for subclasses: combines the type specific state of another analyzer."""
 
     def _common_stats(self) -> Dict[str, Any]:
-        null_ratio = (self._sample_size - self._docs_with_values) / self._sample_size if self._sample_size else 0.0
-        values_per_doc = None
-        if self._max_values > 1:
-            values_per_doc = CountStats(min=self._min_values, max=self._max_values, mean=self._total_values / self._docs_with_values)
+        null_ratio = (self._sample_size - self._values_per_doc.count) / self._sample_size if self._sample_size else 0.0
+        # only fields that have an array in at least one document have a distribution of the number of values
+        values_per_doc = self._values_per_doc.stats() if self._values_per_doc.max is not None and self._values_per_doc.max > 1 else None
         return {
             "sample_size": self._sample_size,
             "null_ratio": null_ratio,
