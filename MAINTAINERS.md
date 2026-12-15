@@ -11,3 +11,4 @@ This document contains a list of maintainers in this repo. See [opensearch-proje
 | Rishabh Singh           | [rishabh6788](https://github.com/rishabh6788)         | Amazon      | rishabhksingh@gmail.com           |
 | Vijayan Balasubramanian | [VijayanB](https://github.com/VijayanB)               | Amazon      | vijayan.balasubramanian@gmail.com |
 | Michael Oviedo          | [OVI3D0](https://github.com/OVI3D0)                   | Amazon      | michaeloviedo2000@gmail.com       |
+| Anthony Leong           | [ajleong623](https://github.com/ajleong623)           | Google      | aj.leong623@gmail.com             |
