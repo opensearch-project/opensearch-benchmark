@@ -23,6 +23,8 @@
 # under the License.
 
 import os
+import subprocess
+import tempfile
 import unittest.mock as mock
 from unittest import TestCase
 
@@ -36,6 +38,27 @@ class GitTests(TestCase):
         # this test is assuming that nobody stripped the git repo info in their OSB working copy
         self.assertFalse(git.is_working_copy(test_dir))
         self.assertTrue(git.is_working_copy(os.path.dirname(test_dir)))
+
+    def test_works_in_repository_of_another_user(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            remote = os.path.join(tmp_dir, "remote")
+            working_copy = os.path.join(tmp_dir, "working-copy")
+            link = os.path.join(tmp_dir, "link")
+            subprocess.check_call(["git", "init", "-q", remote])
+            subprocess.check_call(["git", "-C", remote, "checkout", "-q", "-b", "main"])
+            subprocess.check_call(["git", "-C", remote, "-c", "user.name=osb", "-c", "user.email=osb@example.com",
+                                   "commit", "-q", "--allow-empty", "-m", "initial"])
+            subprocess.check_call(["git", "clone", "-q", remote, working_copy])
+            os.symlink(working_copy, link)
+
+            # git's own switch to act as if the repository belongs to somebody else
+            with mock.patch.dict(os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}):
+                for src in (working_copy, link):
+                    with self.subTest(src=src):
+                        self.assertEqual(["main"], git.branches(src, remote=True))
+                        self.assertEqual("main", git.current_branch(src))
+                        git.checkout(src, branch="main")
+                        git.rebase(src, branch="main")
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_out_and_err")
     def test_version_too_old(self, run_subprocess_with_out_and_err):
@@ -82,7 +105,7 @@ class GitTests(TestCase):
         run_subprocess_with_out_and_err.return_value = ("git version 2.4.0", None, 0)
         run_subprocess_with_logging.return_value = 0
         git.fetch("/src", remote="my-origin")
-        run_subprocess_with_logging.assert_called_with("git -C /src fetch --prune --tags my-origin")
+        run_subprocess_with_logging.assert_called_with("git -c safe.directory=/src -C /src fetch --prune --tags my-origin")
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_logging")
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_out_and_err")
@@ -92,7 +115,7 @@ class GitTests(TestCase):
         with self.assertRaises(exceptions.SupplyError) as ctx:
             git.fetch("/src", remote="my-origin")
         self.assertEqual("Could not fetch source tree from [my-origin]", ctx.exception.args[0])
-        run_subprocess_with_logging.assert_called_with("git -C /src fetch --prune --tags my-origin")
+        run_subprocess_with_logging.assert_called_with("git -c safe.directory=/src -C /src fetch --prune --tags my-origin")
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_logging")
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_out_and_err")
@@ -100,7 +123,7 @@ class GitTests(TestCase):
         run_subprocess_with_out_and_err.return_value = ("git version 2.4.0", None, 0)
         run_subprocess_with_logging.return_value = 0
         git.checkout("/src", "feature-branch")
-        run_subprocess_with_logging.assert_called_with("git -C /src checkout feature-branch")
+        run_subprocess_with_logging.assert_called_with("git -c safe.directory=/src -C /src checkout feature-branch")
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_logging")
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_out_and_err")
@@ -110,7 +133,7 @@ class GitTests(TestCase):
         with self.assertRaises(exceptions.SupplyError) as ctx:
             git.checkout("/src", "feature-branch")
         self.assertEqual("Could not checkout [feature-branch]. Do you have uncommitted changes?", ctx.exception.args[0])
-        run_subprocess_with_logging.assert_called_with("git -C /src checkout feature-branch")
+        run_subprocess_with_logging.assert_called_with("git -c safe.directory=/src -C /src checkout feature-branch")
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_logging")
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_out_and_err")
@@ -119,8 +142,8 @@ class GitTests(TestCase):
         run_subprocess_with_logging.return_value = 0
         git.rebase("/src", remote="my-origin", branch="feature-branch")
         calls = [
-            mock.call("git -C /src checkout feature-branch"),
-            mock.call("git -C /src rebase my-origin/feature-branch")
+            mock.call("git -c safe.directory=/src -C /src checkout feature-branch"),
+            mock.call("git -c safe.directory=/src -C /src rebase my-origin/feature-branch")
         ]
         run_subprocess_with_logging.assert_has_calls(calls)
 
@@ -135,9 +158,9 @@ class GitTests(TestCase):
             mock.call("git --version")
             ] * 4)
         calls = [
-            mock.call("git -C /src fetch --prune --tags my-origin"),
-            mock.call("git -C /src checkout feature-branch"),
-            mock.call("git -C /src rebase my-origin/feature-branch")
+            mock.call("git -c safe.directory=/src -C /src fetch --prune --tags my-origin"),
+            mock.call("git -c safe.directory=/src -C /src checkout feature-branch"),
+            mock.call("git -c safe.directory=/src -C /src rebase my-origin/feature-branch")
         ]
         run_subprocess_with_logging.assert_has_calls(calls)
 
@@ -152,10 +175,10 @@ class GitTests(TestCase):
         git.pull_ts("/src", "20160101T110000Z")
 
         run_subprocess_with_output.assert_called_with(
-            "git -C /src rev-list -n 1 --before=\"20160101T110000Z\" --date=iso8601 origin/main")
+            "git -c safe.directory=/src -C /src rev-list -n 1 --before=\"20160101T110000Z\" --date=iso8601 origin/main")
         run_subprocess_with_logging.assert_has_calls([
-            mock.call("git -C /src fetch --prune --tags origin"),
-            mock.call("git -C /src checkout 3694a07")
+            mock.call("git -c safe.directory=/src -C /src fetch --prune --tags origin"),
+            mock.call("git -c safe.directory=/src -C /src checkout 3694a07")
         ])
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_logging")
@@ -165,8 +188,8 @@ class GitTests(TestCase):
         run_subprocess_with_logging.return_value = 0
         git.pull_revision("/src", "3694a07")
         run_subprocess_with_logging.assert_has_calls([
-            mock.call("git -C /src fetch --prune --tags origin"),
-            mock.call("git -C /src checkout 3694a07"),
+            mock.call("git -c safe.directory=/src -C /src fetch --prune --tags origin"),
+            mock.call("git -c safe.directory=/src -C /src checkout 3694a07"),
         ])
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_output")
@@ -175,7 +198,7 @@ class GitTests(TestCase):
         run_subprocess_with_out_and_err.return_value = ("git version 2.4.0", None, 0)
         run_subprocess_with_output.return_value = ["3694a07"]
         self.assertEqual("3694a07", git.head_revision("/src"))
-        run_subprocess_with_output.assert_called_with("git -C /src rev-parse --short HEAD")
+        run_subprocess_with_output.assert_called_with("git -c safe.directory=/src -C /src rev-parse --short HEAD")
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_output")
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_out_and_err")
@@ -186,7 +209,7 @@ class GitTests(TestCase):
                                        "  origin/5.0.0-alpha1",
                                        "  origin/5"]
         self.assertEqual(["main", "5.0.0-alpha1", "5"], git.branches("/src", remote=True))
-        run_subprocess.assert_called_with("git -C /src for-each-ref refs/remotes/ --format='%(refname)'")
+        run_subprocess.assert_called_with("git -c safe.directory=/src -C /src for-each-ref refs/remotes/ --format='%(refname)'")
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_output")
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_out_and_err")
@@ -197,7 +220,7 @@ class GitTests(TestCase):
                                        "  5.0.0-alpha1",
                                        "  5"]
         self.assertEqual(["main", "5.0.0-alpha1", "5"], git.branches("/src", remote=False))
-        run_subprocess.assert_called_with("git -C /src for-each-ref refs/heads/ --format='%(refname:short)'")
+        run_subprocess.assert_called_with("git -c safe.directory=/src -C /src for-each-ref refs/heads/ --format='%(refname:short)'")
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_output")
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_out_and_err")
@@ -206,7 +229,7 @@ class GitTests(TestCase):
         run_subprocess.return_value = ["  v1",
                                        "  v2"]
         self.assertEqual(["v1", "v2"], git.tags("/src"))
-        run_subprocess.assert_called_with("git -C /src tag")
+        run_subprocess.assert_called_with("git -c safe.directory=/src -C /src tag")
 
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_output")
     @mock.patch("osbenchmark.utils.process.run_subprocess_with_out_and_err")
@@ -214,4 +237,4 @@ class GitTests(TestCase):
         run_subprocess_with_out_and_err.return_value = ("git version 2.4.0", None, 0)
         run_subprocess.return_value = ""
         self.assertEqual([], git.tags("/src"))
-        run_subprocess.assert_called_with("git -C /src tag")
+        run_subprocess.assert_called_with("git -c safe.directory=/src -C /src tag")
