@@ -47,6 +47,20 @@ def probed(f):
     return probe
 
 
+def _git(src_dir):
+    """
+    Builds the start of a git command that runs in ``src_dir``.
+
+    Git refuses to work in a repository that belongs to another user, for example a host directory that is mounted
+    into the Docker image. OSB has been told to use this directory, so trust it, but only for this one command.
+
+    :param src_dir: The directory of the git working copy.
+    :return: The git command up to and including the ``-C`` option.
+    """
+    # Git before 2.47 does not resolve links in safe.directory, so pass the resolved path.
+    return "git -c safe.directory={0} -C {1}".format(io.escape_path(os.path.realpath(src_dir)), io.escape_path(src_dir))
+
+
 def is_working_copy(src):
     """
     Checks whether the given directory is a git working copy.
@@ -66,20 +80,20 @@ def clone(src, remote):
 
 @probed
 def fetch(src, remote="origin"):
-    if process.run_subprocess_with_logging("git -C {0} fetch --prune --tags {1}".format(io.escape_path(src), remote)):
+    if process.run_subprocess_with_logging("{0} fetch --prune --tags {1}".format(_git(src), remote)):
         raise exceptions.SupplyError("Could not fetch source tree from [%s]" % remote)
 
 
 @probed
 def checkout(src_dir, branch="main"):
-    if process.run_subprocess_with_logging("git -C {0} checkout {1}".format(io.escape_path(src_dir), branch)):
+    if process.run_subprocess_with_logging("{0} checkout {1}".format(_git(src_dir), branch)):
         raise exceptions.SupplyError("Could not checkout [%s]. Do you have uncommitted changes?" % branch)
 
 
 @probed
 def rebase(src_dir, remote="origin", branch="main"):
     checkout(src_dir, branch)
-    if process.run_subprocess_with_logging("git -C {0} rebase {1}/{2}".format(io.escape_path(src_dir), remote, branch)):
+    if process.run_subprocess_with_logging("{0} rebase {1}/{2}".format(_git(src_dir), remote, branch)):
         raise exceptions.SupplyError("Could not rebase on branch [%s]" % branch)
 
 
@@ -92,48 +106,44 @@ def pull(src_dir, remote="origin", branch="main"):
 @probed
 def pull_ts(src_dir, ts):
     fetch(src_dir)
-    clean_src = io.escape_path(src_dir)
     revision = process.run_subprocess_with_output(
-        "git -C {0} rev-list -n 1 --before=\"{1}\" --date=iso8601 origin/main".format(clean_src, ts))[0].strip()
-    if process.run_subprocess_with_logging("git -C {0} checkout {1}".format(clean_src, revision)):
+        "{0} rev-list -n 1 --before=\"{1}\" --date=iso8601 origin/main".format(_git(src_dir), ts))[0].strip()
+    if process.run_subprocess_with_logging("{0} checkout {1}".format(_git(src_dir), revision)):
         raise exceptions.SupplyError("Could not checkout source tree for timestamped revision [%s]" % ts)
 
 
 @probed
 def pull_revision(src_dir, revision):
     fetch(src_dir)
-    if process.run_subprocess_with_logging("git -C {0} checkout {1}".format(io.escape_path(src_dir), revision)):
+    if process.run_subprocess_with_logging("{0} checkout {1}".format(_git(src_dir), revision)):
         raise exceptions.SupplyError("Could not checkout source tree for revision [%s]" % revision)
 
 
 @probed
 def head_revision(src_dir):
-    return process.run_subprocess_with_output("git -C {0} rev-parse --short HEAD".format(
-        io.escape_path(src_dir)))[0].strip()
+    return process.run_subprocess_with_output("{0} rev-parse --short HEAD".format(_git(src_dir)))[0].strip()
 
 
 @probed
 def current_branch(src_dir):
-    return process.run_subprocess_with_output("git -C {0} rev-parse --abbrev-ref HEAD".format(
-        io.escape_path(src_dir)))[0].strip()
+    return process.run_subprocess_with_output("{0} rev-parse --abbrev-ref HEAD".format(_git(src_dir)))[0].strip()
 
 
 @probed
 def branches(src_dir, remote=True):
-    clean_src = io.escape_path(src_dir)
     if remote:
         # Because compatability issues with Git 2.40.0+, updated --format='%(refname:short)' to --format='%(refname)'
         return _cleanup_remote_branch_names(process.run_subprocess_with_output(
-                "git -C {src} for-each-ref refs/remotes/ --format='%(refname)'".format(src=clean_src)))
+                "{0} for-each-ref refs/remotes/ --format='%(refname)'".format(_git(src_dir))))
     else:
         return _cleanup_local_branch_names(
                 process.run_subprocess_with_output(
-                        "git -C {src} for-each-ref refs/heads/ --format='%(refname:short)'".format(src=clean_src)))
+                        "{0} for-each-ref refs/heads/ --format='%(refname:short)'".format(_git(src_dir))))
 
 
 @probed
 def tags(src_dir):
-    return _cleanup_tag_names(process.run_subprocess_with_output("git -C {0} tag".format(io.escape_path(src_dir))))
+    return _cleanup_tag_names(process.run_subprocess_with_output("{0} tag".format(_git(src_dir))))
 
 
 def _cleanup_remote_branch_names(branch_names):
