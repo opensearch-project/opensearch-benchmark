@@ -133,7 +133,7 @@ install_requires = [
     # Serves the Dask dashboard. Data generation works without it, but the dashboard is unavailable.
     "bokeh==3.9.2; python_version >= '3.11'",
     # License: MIT
-    "pydantic==2.14.1",
+    "pydantic==2.14.2",
     # License: MIT
     "pydantic_core==2.50.1",
     # License: Apache 2.0
