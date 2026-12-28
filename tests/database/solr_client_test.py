@@ -5,7 +5,8 @@
 
 import json
 import types
-from unittest import TestCase, IsolatedAsyncioTestCase, mock
+from unittest import TestCase, mock
+from unittest.async_case import IsolatedAsyncioTestCase
 
 import opensearchpy
 

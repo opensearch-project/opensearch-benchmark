@@ -4,7 +4,8 @@
 # pylint: disable=protected-access,import-outside-toplevel
 
 import urllib.parse
-from unittest import TestCase, IsolatedAsyncioTestCase, mock
+from unittest import TestCase, mock
+from unittest.async_case import IsolatedAsyncioTestCase
 
 from osbenchmark import exceptions
 from osbenchmark.database.clients.solr.errors import SolrError
