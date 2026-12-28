@@ -106,6 +106,17 @@ class Engine(ABC):
         """
         return {}
 
+    def normalize_workload_specification(self, specification, workload_dir):
+        """
+        Lets an engine read workloads written in the vocabulary of its own database, for example ``collections``
+        instead of ``indices``. It is called with the parsed workload specification before it is validated.
+
+        :param specification: The workload specification as parsed from JSON.
+        :param workload_dir: The directory of the workload, for paths the specification gives relative to it.
+        :return: The specification in the form OSB reads. The default returns it unchanged.
+        """
+        return specification
+
     def telemetry_devices(self, cfg, clients, metrics_store, workload):
         """
         :param cfg: The current config object.

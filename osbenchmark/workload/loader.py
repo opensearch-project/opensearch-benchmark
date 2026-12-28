@@ -1270,6 +1270,9 @@ class WorkloadFileReader:
         with open(workload_schema_file, mode="rt", encoding="utf-8") as f:
             self.workload_schema = json.loads(f.read())
         self.workload_params = cfg.opts("workload", "params", mandatory=False)
+        # imported here because the database package imports the workload package
+        from osbenchmark.database import engine_for  # pylint: disable=import-outside-toplevel
+        self.engine = engine_for(cfg)
         self.complete_workload_params = CompleteWorkloadParams(user_specified_workload_params=self.workload_params)
         self.read_workload = WorkloadSpecificationReader(
             workload_params=self.workload_params,
@@ -1366,6 +1369,7 @@ class WorkloadFileReader:
                                             workload_name,
                                             WorkloadFileReader.MAXIMUM_SUPPORTED_TRACK_VERSION,
                                                                               workload_version))
+        workload_spec = self.engine.normalize_workload_specification(workload_spec, mapping_dir)
         try:
             jsonschema.validate(workload_spec, self.workload_schema)
         except jsonschema.exceptions.ValidationError as ve:
