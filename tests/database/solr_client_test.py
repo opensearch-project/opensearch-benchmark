@@ -5,6 +5,7 @@
 
 import json
 import types
+import uuid
 from unittest import TestCase, mock
 from unittest.async_case import IsolatedAsyncioTestCase
 
@@ -249,7 +250,8 @@ class BulkTests(IsolatedAsyncioTestCase):
         await c.bulk(body='{"a":1}\n{"a":2}', index="c")
         ids = [d["id"] for d in rec.last["json_body"]]
         self.assertEqual(len(set(ids)), 2)
-        self.assertTrue(all(i.startswith("gen-") for i in ids))
+        # random ids: two load workers, or two load hosts, cannot make the same one
+        self.assertEqual([uuid.UUID(i).version for i in ids], [4, 4])
 
     async def test_generated_ids_differ_between_batches(self):
         c = _client()

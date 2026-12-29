@@ -214,16 +214,15 @@ class SolrClient(RequestContextHolder):
         from osbenchmark.database.clients.solr.helpers import (  # pylint: disable=import-outside-toplevel
             BULK_HANDLER_KEY, BULK_TARGET_KEY, parse_bulk_body, to_solr_documents, bulk_response,
         )
+        from osbenchmark.database.clients.solr.documents import _generated_id  # pylint: disable=import-outside-toplevel
         docs = to_solr_documents(parse_bulk_body(body))
         if not docs:
             return self._maybe_raw(bulk_response(0, 0))
 
         # Solr requires a unique key. Generated ids must not collide between worker processes.
-        missing = [d for d in docs if "id" not in d]
-        if missing:
-            stamp = f"{id(docs):x}{time.monotonic_ns():x}"
-            for offset, doc in enumerate(missing):
-                doc["id"] = f"gen-{stamp}-{offset}"
+        for doc in docs:
+            if "id" not in doc:
+                doc["id"] = _generated_id()
 
         # OSB's bulk runner drops the `index` argument when the body has action lines, so the collection of each
         # document is taken from its action line first.
