@@ -133,6 +133,10 @@ class Config:
 
     CURRENT_CONFIG_VERSION = 17
 
+    # names used in config files created by OSB 1.x
+    LEGACY_SECTIONS = {"results_publishing": "reporting", "provision_configs": "cluster_configs"}
+    LEGACY_VALUES = {"default-provision-config": "default-cluster-config"}
+
     """
     Config is the main entry point to retrieve and set benchmark properties. It provides multiple scopes to allow overriding of values on
     different levels (e.g. a command line flag can override the same configuration property in the config file). These levels are
@@ -256,8 +260,11 @@ class Config:
 
     def _fill_from_config_file(self, config):
         for section in config.sections():
-            for key in config[section]:
-                self.add(Scope.application, section, key, config[section][key])
+            name = self.LEGACY_SECTIONS.get(section, section)
+            if name != section and name in config:
+                continue
+            for key, value in config[section].items():
+                self.add(Scope.application, name, key, self.LEGACY_VALUES.get(value, value))
 
     def config_compatible(self):
         return self.CURRENT_CONFIG_VERSION == self._stored_config_version()

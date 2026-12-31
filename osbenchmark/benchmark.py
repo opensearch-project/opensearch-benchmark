@@ -324,6 +324,7 @@ def create_arg_parser():
         required=True,
         help="Comma-separated list of TestExecution IDs to aggregate")
     aggregate_parser.add_argument(
+        "--test-execution-id",
         "--test-executions-id",
         "--test-runs-id",
         "-tid",
@@ -1319,21 +1320,58 @@ def dispatch_sub_command(arg_parser, args, cfg):
         return False
 
 
-def handle_command_suggestions():
+def handle_command_suggestions(argv=None):
     """
     Warn when a deprecated subcommand alias is used, but let the command run.
     'execute-test' is the primary subcommand; 'run' and 'execute' remain accepted
     as deprecated aliases (see create_arg_parser). Returns True if a deprecation
     warning was emitted, False otherwise.
     """
+    argv = sys.argv if argv is None else argv
     # check-deprecated-terms-disable-1x
     DEPRECATED_SUBCOMMANDS = ["run", "execute"]
-    if len(sys.argv) > 1 and sys.argv[1] in DEPRECATED_SUBCOMMANDS:
-        console.warn(f"The '{sys.argv[1]}' subcommand is deprecated; use 'execute-test' instead.")
+    if len(argv) > 1 and argv[1] in DEPRECATED_SUBCOMMANDS:
+        console.warn(f"The '{argv[1]}' subcommand is deprecated; use 'execute-test' instead.")
         console.info("Example: opensearch-benchmark execute-test --workload=geonames --test-mode")
         console.info("For more information, run: opensearch-benchmark execute-test --help")
         return True
     return False
+
+
+# Pre-3.0 (2.x) option names that are still accepted as aliases (see create_arg_parser),
+# mapped to their replacement.
+DEPRECATED_OPTIONS = {
+    "--test-run-id": "--test-execution-id",
+    "--test-runs": "--test-executions",
+    "--test-runs-id": "--test-execution-id",
+}
+
+# Pre-3.0 (2.x) values for `list` that are still accepted, mapped to their replacement.
+DEPRECATED_LIST_CONFIGURATIONS = {
+    "test-runs": "test-executions",
+}
+
+
+def handle_deprecated_options(argv=None):
+    """
+    Warn when a deprecated option alias (e.g. --test-run-id) or a deprecated `list`
+    configuration (e.g. `list test-runs`) is used, but let the command run.
+    Returns the list of deprecated names that were found.
+    """
+    argv = sys.argv if argv is None else argv
+    found = []
+    for token in argv[1:]:
+        option = token.split("=", 1)[0]
+        if option in DEPRECATED_OPTIONS and option not in found:
+            found.append(option)
+            console.warn(f"The '{option}' option is deprecated; use '{DEPRECATED_OPTIONS[option]}' instead.")
+    if len(argv) > 2 and argv[1] == "list":
+        for token in argv[2:]:
+            if token in DEPRECATED_LIST_CONFIGURATIONS:
+                found.append(token)
+                console.warn(f"'list {token}' is deprecated; use 'list {DEPRECATED_LIST_CONFIGURATIONS[token]}' instead.")
+                break
+    return found
 
 
 def main():
@@ -1349,6 +1387,7 @@ def main():
     # Emit a deprecation warning for deprecated subcommand aliases (run/execute),
     # but still allow the command to run via the argparse aliases.
     handle_command_suggestions()
+    handle_deprecated_options()
 
     arg_parser = create_arg_parser()
     args = arg_parser.parse_args()

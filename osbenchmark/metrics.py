@@ -437,14 +437,14 @@ class MetricsStore:  # pylint: disable=too-many-public-methods
             self._workload = workload_name
             self._test_procedure = test_procedure_name
             self._cluster_config = cluster_config_name
-        assert self._test_execution_id is not None, "Attempting to open metrics store without a test run id"
-        assert self._test_execution_timestamp is not None, "Attempting to open metrics store without a test run timestamp"
+        assert self._test_execution_id is not None, "Attempting to open metrics store without a test execution id"
+        assert self._test_execution_timestamp is not None, "Attempting to open metrics store without a test execution timestamp"
 
         self._cluster_config_name = "+".join(self._cluster_config) \
             if isinstance(self._cluster_config, list) \
                 else self._cluster_config
 
-        self.logger.info("Opening metrics store for test run timestamp=[%s], workload=[%s],"
+        self.logger.info("Opening metrics store for test execution timestamp=[%s], workload=[%s],"
         "test_procedure=[%s], cluster_config=[%s]",
                          self._test_execution_timestamp, self._workload, self._test_procedure, self._cluster_config)
 
@@ -885,7 +885,7 @@ class OsMetricsStore(MetricsStore):
             sw.start()
             self._client.bulk_index(index=self._index, doc_type=OsMetricsStore.METRICS_DOC_TYPE, items=self._docs)
             sw.stop()
-            self.logger.info("Successfully added %d metrics documents for test run timestamp=[%s], workload=[%s], "
+            self.logger.info("Successfully added %d metrics documents for test execution timestamp=[%s], workload=[%s], "
                              "test_procedure=[%s], cluster_config=[%s] in [%f] seconds.",
                              len(self._docs), self._test_execution_timestamp,
                              self._workload, self._test_procedure, self._cluster_config, sw.total_time())
@@ -1568,7 +1568,17 @@ class CompositeTestExecutionStore:
         self.file_store = file_store
 
     def find_by_test_execution_id(self, test_execution_id):
-        return self.os_store.find_by_test_execution_id(test_execution_id)
+        try:
+            return self.os_store.find_by_test_execution_id(test_execution_id)
+        except exceptions.NotFound:
+            # aggregated results are only ever written to the file store (see Aggregator)
+            if test_execution_id.startswith("aggregate"):
+                return self.file_store.find_by_test_execution_id(test_execution_id)
+            raise
+
+    def list_aggregations(self):
+        # aggregated results are only ever written to the file store (see Aggregator)
+        return self.file_store.list_aggregations()
 
     def store_test_execution(self, test_execution):
         self.file_store.store_test_execution(test_execution)
@@ -1616,8 +1626,7 @@ class FileTestExecutionStore(TestExecutionStore):
 
         if custom_output_path:
             dest = os.path.expanduser(custom_output_path)
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            print("[DEBUG]: ", dest)
+            io.ensure_dir(os.path.dirname(dest))
             with open(dest, 'w', encoding='utf-8') as f:
                 f.write(html_content)
             console.info(f"HTML report saved to: {dest}")
@@ -1626,10 +1635,11 @@ class FileTestExecutionStore(TestExecutionStore):
             return dest
         else:
             # Use default behavior
-            report_file = os.path.join(
-                paths.test_execution_root(self.cfg, test_execution_id=test_execution.test_execution_id),
-                "test_execution_report.html")
-            print("[DEBUG]: ", report_file)
+            test_execution_path = paths.test_execution_root(self.cfg, test_execution_id=test_execution.test_execution_id)
+            # records written by 1.x/2.x live in a legacy directory, so the
+            # canonical test-executions/<id>/ directory may not exist yet.
+            io.ensure_dir(test_execution_path)
+            report_file = os.path.join(test_execution_path, "test_execution_report.html")
             with open(report_file, mode="w", encoding="utf-8") as f:
                 f.write(html_content)
             if open_browser:
@@ -1751,46 +1761,40 @@ class OsTestExecutionStore(TestExecutionStore):
         return f"{OsTestExecutionStore.INDEX_PREFIX}{test_execution_timestamp:%Y-%m}"
 
     def list(self):
-        filters = [{
-            "term": {
-                "environment": self.environment_name
-            }
-        }]
-
-        query = {
-            "query": {
-                "bool": {
-                    "filter": filters
-                }
-            },
-            "size": self._max_results(),
-            # back-compat: docs may carry only the pre-3.x test-run-timestamp OR only the
-            # 3.x test-execution-timestamp. Sort over both; unmapped_type keeps the query from
-            # failing when one field is entirely absent from the matched indices.
-            "sort": [
-                {
-                    "test-execution-timestamp": {
-                        "order": "desc",
-                        "unmapped_type": "date"
+        # back-compat: 1.x and 3.x docs carry test-execution-timestamp while 2.x docs carry
+        # only test-run-timestamp. A single query sorted on both fields would rank every doc
+        # that has the first field ahead of every doc that only has the second one (so newer
+        # 2.x runs would sort behind older 1.x runs and drop out of the limit). Query the
+        # newest docs per timestamp field instead and merge them by timestamp.
+        max_results = self._max_results()
+        test_executions = {}
+        for timestamp_field in ("test-execution-timestamp", "test-run-timestamp"):
+            query = {
+                "query": {
+                    "bool": {
+                        "filter": [
+                            {"term": {"environment": self.environment_name}},
+                            {"exists": {"field": timestamp_field}}
+                        ]
                     }
                 },
-                {
-                    "test-run-timestamp": {
-                        "order": "desc",
-                        "unmapped_type": "date"
+                "size": max_results,
+                # unmapped_type keeps the query from failing when the field is entirely
+                # absent from the matched indices.
+                "sort": [
+                    {
+                        timestamp_field: {
+                            "order": "desc",
+                            "unmapped_type": "date"
+                        }
                     }
-                }
-            ]
-        }
-        result = self.client.search(index=OsTestExecutionStore._read_index_pattern(), body=query)
-        hits = result["hits"]["total"]
-        # OpenSearch 1.0+
-        if isinstance(hits, dict):
-            hits = hits["value"]
-        if hits > 0:
-            return [TestExecution.from_dict(v["_source"]) for v in result["hits"]["hits"]]
-        else:
-            return []
+                ]
+            }
+            result = self.client.search(index=OsTestExecutionStore._read_index_pattern(), body=query)
+            for hit in result["hits"]["hits"]:
+                test_execution = TestExecution.from_dict(hit["_source"])
+                test_executions.setdefault(test_execution.test_execution_id, test_execution)
+        return sorted(test_executions.values(), key=lambda t: t.test_execution_timestamp, reverse=True)[:max_results]
 
     def find_by_test_execution_id(self, test_execution_id):
         query = {

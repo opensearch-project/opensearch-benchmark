@@ -1399,14 +1399,15 @@ class OsTestExecutionStoreTests(TestCase):
         self.assertEqual(test_execution.test_execution_id, OsTestExecutionStoreTests.TEST_RUN_ID)
 
     def test_from_dict_parses_1x_provision_config_fields(self):
-        # 1.x back-compat: a genuine 1.x doc uses test-run-id/timestamp AND the
-        # pre-2.x provision-config-* field names. from_dict must parse it without a
-        # KeyError and recover the provision-config-* values into the cluster_config* attrs.
+        # 1.x back-compat: a genuine 1.x doc (verified against OSB 1.20.0 output) uses
+        # test-execution-id/timestamp AND the pre-2.x provision-config-* field names.
+        # from_dict must parse it without a KeyError and recover the provision-config-*
+        # values into the cluster_config* attrs.
         d = {
             "benchmark-version": "1.19.0",
             "environment": "unittest",
-            "test-run-id": OsTestExecutionStoreTests.TEST_RUN_ID,
-            "test-run-timestamp": "20160131T000000Z",
+            "test-execution-id": OsTestExecutionStoreTests.TEST_RUN_ID,
+            "test-execution-timestamp": "20160131T000000Z",
             "pipeline": "from-sources",
             "workload": "unittest",
             "test_procedure": "index",
@@ -1425,6 +1426,54 @@ class OsTestExecutionStoreTests(TestCase):
         self.assertEqual("4gheap", test_execution.cluster_config)
         self.assertEqual({"foo": "bar"}, test_execution.cluster_config_params)
         self.assertEqual("abc12333", test_execution.cluster_config_revision)
+
+    @staticmethod
+    def _search_result(*sources):
+        return {"hits": {"total": {"value": len(sources), "relation": "eq"}, "hits": [{"_source": s} for s in sources]}}
+
+    @staticmethod
+    def _doc(version, test_execution_id, timestamp, legacy_keys=False):
+        id_key, ts_key = ("test-run-id", "test-run-timestamp") if legacy_keys else ("test-execution-id", "test-execution-timestamp")
+        return {
+            "benchmark-version": version,
+            "environment": "unittest-env",
+            id_key: test_execution_id,
+            ts_key: timestamp,
+            "pipeline": "benchmark-only",
+            "workload": "unittest",
+            "test_procedure": "index",
+            "cluster-config-instance": "external",
+        }
+
+    def test_list_orders_1x_2x_and_3x_test_executions_by_timestamp(self):
+        # 1.x and 3.x docs use test-execution-timestamp, 2.x docs use test-run-timestamp.
+        # Upgrading 1.x -> 2.x -> 3.x leaves a history where the 2.x runs sit between them;
+        # list() must interleave them by time and apply the limit across all of them.
+        self.cfg.add(config.Scope.application, "system", "list.test_executions.max_results", 3)
+        one_x_old = self._doc("1.20.0", "1x-old", "20250101T000000Z")
+        three_x_new = self._doc("3.0.0", "3x-new", "20260301T000000Z")
+        two_x_mid = self._doc("2.4.0", "2x-mid", "20251001T000000Z", legacy_keys=True)
+        two_x_older = self._doc("2.4.0", "2x-older", "20250601T000000Z", legacy_keys=True)
+        self.es_mock.search.side_effect = [
+            self._search_result(three_x_new, one_x_old),
+            self._search_result(two_x_mid, two_x_older),
+        ]
+
+        listed = self.test_execution_store.list()
+
+        self.assertEqual(["3x-new", "2x-mid", "2x-older"], [t.test_execution_id for t in listed])
+        self.assertEqual(2, self.es_mock.search.call_count)
+        for call, field in zip(self.es_mock.search.call_args_list, ["test-execution-timestamp", "test-run-timestamp"]):
+            self.assertEqual("benchmark-test-executions-*,benchmark-test-runs-*", call.kwargs["index"])
+            body = call.kwargs["body"]
+            self.assertEqual(3, body["size"])
+            self.assertIn({"exists": {"field": field}}, body["query"]["bool"]["filter"])
+            self.assertEqual([{field: {"order": "desc", "unmapped_type": "date"}}], body["sort"])
+
+    def test_list_without_test_executions(self):
+        self.cfg.add(config.Scope.application, "system", "list.test_executions.max_results", 10)
+        self.es_mock.search.side_effect = [self._search_result(), self._search_result()]
+        self.assertEqual([], self.test_execution_store.list())
 
     def test_does_not_find_missing_test_execution_by_test_execution_id(self):
         self.es_mock.search.return_value = {
@@ -2127,6 +2176,35 @@ class InMemoryMetricsStoreTests(TestCase):
         self.assertIsNone(self.metrics_store.get_task_end_time("bulk-index"))
 
 
+class CompositeTestExecutionStoreTests(TestCase):
+    def setUp(self):
+        self.os_store = mock.Mock()
+        self.file_store = mock.Mock()
+        self.store = metrics.CompositeTestExecutionStore(self.os_store, self.file_store)
+
+    def test_find_reads_from_opensearch(self):
+        self.os_store.find_by_test_execution_id.return_value = "te"
+        self.assertEqual("te", self.store.find_by_test_execution_id("some-id"))
+        self.file_store.find_by_test_execution_id.assert_not_called()
+
+    def test_find_aggregated_result_falls_back_to_file_store(self):
+        # aggregated results are only written to the file store
+        self.os_store.find_by_test_execution_id.side_effect = exceptions.NotFound("not found")
+        self.file_store.find_by_test_execution_id.return_value = "aggregated"
+        self.assertEqual("aggregated", self.store.find_by_test_execution_id("aggregate_results_geonames_x"))
+        self.file_store.find_by_test_execution_id.assert_called_once_with("aggregate_results_geonames_x")
+
+    def test_find_missing_test_execution_does_not_fall_back(self):
+        self.os_store.find_by_test_execution_id.side_effect = exceptions.NotFound("not found")
+        with self.assertRaises(exceptions.NotFound):
+            self.store.find_by_test_execution_id("some-id")
+        self.file_store.find_by_test_execution_id.assert_not_called()
+
+    def test_list_aggregations_reads_from_file_store(self):
+        self.file_store.list_aggregations.return_value = ["aggregated"]
+        self.assertEqual(["aggregated"], self.store.list_aggregations())
+
+
 class FileTestExecutionStoreTests(TestCase):
     TEST_RUN_TIMESTAMP = datetime.datetime(2016, 1, 31)
     TEST_RUN_ID = "6ebc6e53-ee20-4b0c-99b4-09697987e9f4"
@@ -2205,8 +2283,10 @@ class FileTestExecutionStoreTests(TestCase):
 
     def test_list_and_find_1x_underscore_layout(self):
         # 1.x back-compat: a run produced by OSB 1.x lives on disk under the UNDERSCORE
-        # directory test_executions/<id>/test_execution.json and uses the pre-2.x
-        # provision-config-* vocab. Both list() and find_by_test_execution_id must read it.
+        # directory test_executions/<id>/test_execution.json and uses the
+        # test-execution-id/timestamp keys plus the pre-2.x provision-config-* vocab
+        # (verified against OSB 1.20.0 output). Both list() and find_by_test_execution_id
+        # must read it.
         one_x_id = "1a2b3c4d-0000-0000-0000-000000000001"
         root_dir = self.cfg.opts("node", "root.dir")
         run_dir = os.path.join(root_dir, "test_executions", one_x_id)
@@ -2214,8 +2294,8 @@ class FileTestExecutionStoreTests(TestCase):
         one_x_doc = {
             "benchmark-version": "1.19.0",
             "environment": "unittest-env",
-            "test-run-id": one_x_id,
-            "test-run-timestamp": "20160131T000000Z",
+            "test-execution-id": one_x_id,
+            "test-execution-timestamp": "20160131T000000Z",
             "pipeline": "from-sources",
             "workload": "unittest",
             "test_procedure": "index",
@@ -2239,6 +2319,55 @@ class FileTestExecutionStoreTests(TestCase):
         listed = self.test_execution_store.list()
         self.assertEqual(1, len(listed))
         self.assertEqual(one_x_id, listed[0].test_execution_id)
+
+    def _write_2x_test_run(self, two_x_id):
+        # 2.x back-compat: OSB 2.x writes test-runs/<id>/test_run.json with
+        # test-run-id / test-run-timestamp keys.
+        root_dir = self.cfg.opts("node", "root.dir")
+        run_dir = os.path.join(root_dir, "test-runs", two_x_id)
+        os.makedirs(run_dir, exist_ok=True)
+        two_x_doc = {
+            "benchmark-version": "2.4.0",
+            "environment": "unittest-env",
+            "test-run-id": two_x_id,
+            "test-run-timestamp": "20160131T000000Z",
+            "pipeline": "benchmark-only",
+            "workload": "unittest",
+            "test_procedure": "index",
+            "workload-revision": "abc1",
+            "cluster-config-instance": "external",
+            "cluster": {"revision": "aaaeeef", "distribution-version": "3.0.0", "distribution-flavor": "oss"},
+            "results": {"op_metrics": []},
+        }
+        with open(os.path.join(run_dir, "test_run.json"), mode="wt", encoding="utf-8") as f:
+            f.write(json.dumps(two_x_doc))
+
+    def test_list_and_find_2x_test_runs_layout(self):
+        two_x_id = "2a2b3c4d-0000-0000-0000-000000000002"
+        self._write_2x_test_run(two_x_id)
+
+        retrieved = self.test_execution_store.find_by_test_execution_id(test_execution_id=two_x_id)
+        self.assertEqual(two_x_id, retrieved.test_execution_id)
+        self.assertEqual("external", retrieved.cluster_config)
+
+        listed = self.test_execution_store.list()
+        self.assertEqual(1, len(listed))
+        self.assertEqual(two_x_id, listed[0].test_execution_id)
+
+    @mock.patch("webbrowser.open")
+    @mock.patch("osbenchmark.metrics.render_results_html", return_value="<html></html>")
+    def test_store_html_results_for_2x_test_run(self, render_results_html, browser_open):
+        # `visualize` on a record from a legacy layout must not fail because the
+        # canonical test-executions/<id>/ directory does not exist yet.
+        two_x_id = "2a2b3c4d-0000-0000-0000-000000000003"
+        self._write_2x_test_run(two_x_id)
+        test_execution = self.test_execution_store.find_by_test_execution_id(test_execution_id=two_x_id)
+
+        report_file = self.test_execution_store.store_html_results(test_execution, open_browser=False)
+
+        self.assertTrue(os.path.isfile(report_file))
+        render_results_html.assert_called_once()
+        browser_open.assert_not_called()
 
 
 class StatsCalculatorTests(TestCase):

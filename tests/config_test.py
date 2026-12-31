@@ -95,6 +95,25 @@ class ConfigTests(TestCase):
         # standard properties are still available
         self.assertEqual("benchmark-node", cfg.opts("provisioning", "node.name.prefix"))
 
+    def test_reads_section_names_of_1x_config_files(self):
+        cfg = config.Config(config_file_class=InMemoryConfigStore)
+        cfg.config_file.store({
+            "results_publishing": {"datastore.type": "opensearch"},
+            "provision_configs": {"default.dir": "default-provision-config"}
+        })
+        cfg.load_config()
+        self.assertEqual("opensearch", cfg.opts("reporting", "datastore.type"))
+        self.assertEqual("default-cluster-config", cfg.opts("cluster_configs", "default.dir"))
+
+    def test_prefers_current_section_names(self):
+        cfg = config.Config(config_file_class=InMemoryConfigStore)
+        cfg.config_file.store({
+            "reporting": {"datastore.type": "in-memory"},
+            "results_publishing": {"datastore.type": "opensearch"}
+        })
+        cfg.load_config()
+        self.assertEqual("in-memory", cfg.opts("reporting", "datastore.type"))
+
     def test_load_existing_config(self):
         cfg = config.Config(config_file_class=InMemoryConfigStore)
         self.assertFalse(cfg.config_present())

@@ -302,7 +302,7 @@ class Aggregator:
                         f"instead of '{test_procedure}'. Ensure that all test IDs have the same test procedure from the same workload."
                     )
             else:
-                raise ValueError(f"Test run not found: {id}. Ensure that all provided test IDs are valid.")
+                raise ValueError(f"Test execution not found: {id}. Ensure that all provided test IDs are valid.")
 
         self.config.add(config.Scope.applicationOverride, "workload", "test_procedure.name", self.test_procedure_name)
         return True
@@ -327,7 +327,7 @@ class Aggregator:
             file_test_execution_store = FileTestExecutionStore(self.config)
             file_test_execution_store.store_aggregated_test_execution(aggregated_results)
         else:
-            raise ValueError("Incompatible test run results")
+            raise ValueError("Incompatible test execution results")
 
 class AggregatedResults:
     def __init__(self, results):
