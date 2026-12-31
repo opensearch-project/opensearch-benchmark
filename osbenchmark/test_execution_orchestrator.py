@@ -25,6 +25,7 @@
 import collections
 import logging
 import os
+import signal
 import sys
 
 import tabulate
@@ -268,6 +269,8 @@ def run_test(cfg, sources=False, distribution=False, external=False, docker=Fals
     # at this point an actor system has to run and we should only join
     actor_system = actor.bootstrap_actor_system(try_join=True)
     benchmark_actor = actor_system.createActor(BenchmarkActor, targetActorRequirements={"coordinator": True})
+    # cancel the benchmark on SIGTERM as well, otherwise the actors would keep sending requests after this process has exited
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         result = actor_system.ask(benchmark_actor, Setup(cfg, sources, distribution, external, docker))
         if isinstance(result, Success):
@@ -275,6 +278,7 @@ def run_test(cfg, sources=False, distribution=False, external=False, docker=Fals
         # may happen if one of the load generators has detected that the user has cancelled the benchmark.
         elif isinstance(result, actor.BenchmarkCancelled):
             logger.info("User has cancelled the benchmark (detected by actor).")
+            raise exceptions.BenchmarkError("The benchmark was cancelled.")
         elif isinstance(result, actor.BenchmarkFailure):
             logger.error("A benchmark failure has occurred")
             raise exceptions.BenchmarkError(result.message, result.cause)
@@ -285,6 +289,7 @@ def run_test(cfg, sources=False, distribution=False, external=False, docker=Fals
         # notify the coordinator so it can properly handle this state. Do it blocking so we don't have a test run between this message
         # and the actor exit request.
         actor_system.ask(benchmark_actor, actor.BenchmarkCancelled())
+        raise exceptions.BenchmarkError("The benchmark was cancelled.") from None
     finally:
         logger.info("Telling benchmark actor to exit.")
         actor_system.tell(benchmark_actor, thespian.actors.ActorExitRequest())
