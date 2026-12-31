@@ -293,7 +293,8 @@ class WorkerCoordinatorTests(TestCase):
         task = self.workload.find_test_procedure_or_default("default").schedule[0]
         original_clients = task.clients
 
-        d = worker_coordinator.WorkerCoordinator(self.create_test_worker_coordinator_target(), self.cfg,
+        target = self.create_test_worker_coordinator_target()
+        d = worker_coordinator.WorkerCoordinator(target, self.cfg,
                                             client_factory_class=WorkerCoordinatorTests.StaticClientFactory)
 
         d.prepare_benchmark(t=self.workload)
@@ -303,6 +304,9 @@ class WorkerCoordinatorTests(TestCase):
         self.assertEqual(original_clients, 4)
         self.assertEqual(task.clients, 100)
         self.assertEqual(task.params["target-throughput"], 100)
+        # clients with a shared state don't send requests until the feedback actor of a redline test enables them
+        for call in target.start_worker.call_args_list:
+            self.assertNotIn("shared_states", call[1])
 
 
 def op(name, operation_type):
