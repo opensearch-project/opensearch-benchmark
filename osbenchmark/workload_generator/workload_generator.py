@@ -74,7 +74,8 @@ def create_workload(cfg):
     # Extract Corpora
     for index in custom_workload.indices:
         index_corpora = corpus_extractor.extract_documents(index.name, index.number_of_docs, sample_frequency=index.sample_frequency)
-        custom_workload.corpora.append(index_corpora)
+        if index_corpora:
+            custom_workload.corpora.append(index_corpora)
     logger.info("Extracted all corpora [%s]", custom_workload.corpora)
 
     if len(custom_workload.corpora) == 0:

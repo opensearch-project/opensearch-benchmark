@@ -40,12 +40,6 @@ class CustomWorkloadWriter:
         self.logger = logging.getLogger(__name__)
 
     def make_workload_directory(self):
-        if not self._has_write_permission(self.custom_workload.workload_path):
-            error_suggestion = "Workload output path does not have write permissions. " \
-                + "Please update the permissions for the specified output path or choose a different output path."
-            self.logger.error(error_suggestion)
-            console.error(error_suggestion)
-
         # Check if a workload of the same name already exists in output path
         if os.path.exists(self.custom_workload.workload_path):
             try:
@@ -71,9 +65,13 @@ class CustomWorkloadWriter:
                 self.logger.error("Had issues removing existing workload [%s] in path [%s]",
                                   self.custom_workload.workload_name, self.custom_workload.workload_path)
 
-        io.ensure_dir(self.custom_workload.workload_path)
-        io.ensure_dir(self.custom_workload.operations_path)
-        io.ensure_dir(self.custom_workload.test_procedures_path)
+        try:
+            io.ensure_dir(self.custom_workload.operations_path)
+            io.ensure_dir(self.custom_workload.test_procedures_path)
+        except PermissionError as e:
+            raise exceptions.SystemSetupError(
+                f"Cannot write the workload to [{self.custom_workload.workload_path}]. Please update the permissions of the "
+                "output path or choose a different one.") from e
 
     def write_custom_workload_record(self, template_vars):
         filename = f"{self.custom_workload.workload_path}/{self.custom_workload.workload_name}_record.json"
@@ -83,12 +81,6 @@ class CustomWorkloadWriter:
                 json.dump(template_vars, file)
         except Exception as e:
             self.logger.error("Could not write to file as CustomWorkloadWriter encountered an error: [%s]", e)
-
-    def _has_write_permission(self, directory):
-        """
-        Verify if output directory for workload has write permissions
-        """
-        return os.access(directory, os.W_OK)
 
     def render_templates(self, template_vars: dict, custom_queries: dict):
         workload_file_path = os.path.join(self.custom_workload.workload_path, "workload.json")
