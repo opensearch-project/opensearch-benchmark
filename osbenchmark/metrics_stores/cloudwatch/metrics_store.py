@@ -77,7 +77,7 @@ _VALID_STREAM_CHARS = re.compile(r"[^\w\-\./#]+")
 # events are visible before returning. Bounded so a slow/failed ingest
 # still lets the run finish (with blank results, logged as a warning)
 # rather than hanging.
-_REFRESH_MAX_WAIT_SECONDS = 90.0
+_REFRESH_MAX_WAIT_SECONDS = 300.0
 _REFRESH_BASE_BACKOFF_SECONDS = 1.0
 _REFRESH_MAX_BACKOFF_SECONDS = 10.0
 
@@ -294,6 +294,7 @@ class CloudWatchMetricsStore(MetricsStore):
         expected = sum(self._shipped_events.values())
         streams = ", ".join(f'"{stream}"' for stream in self._shipped_events)
         query = f"filter @logStream in [{streams}]\n| stats count(*) as count"
+        console.info("Waiting until CloudWatch has indexed all samples. This can take a few minutes.", logger=self.logger)
         attempt = 0
         waited = 0.0
         while True:
