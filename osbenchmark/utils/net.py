@@ -25,8 +25,10 @@ import functools
 import logging
 import os
 import socket
+import sys
 import urllib.error
 from urllib.parse import quote, parse_qs, urlencode, urlparse, urlunparse
+from urllib.request import getproxies_environment
 
 import certifi
 import urllib3
@@ -40,6 +42,9 @@ __HTTP = None
 def init():
     logger = logging.getLogger(__name__)
     global __HTTP
+    if sys.platform == "darwin" and not getproxies_environment():
+        # macOS crashes forked processes, like OSB's actors, that look up the system's proxy settings (e.g. boto3 does)
+        os.environ["no_proxy"] = "*"
     proxy_url = os.getenv("http_proxy")
     if proxy_url and len(proxy_url) > 0:
         parsed_url = urllib3.util.parse_url(proxy_url)
