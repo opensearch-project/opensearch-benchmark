@@ -149,3 +149,22 @@ class SummaryResultsPublisherTotalIndexingTimeTests(TestCase):
 
     def test_bulk_task_without_duration_publishes_nothing_even_when_publishing_all_values(self):
         self.assertEqual([], self._publisher(values="all")._publish_bulk_task_duration({"operation-type": "bulk"}, "bulk-index"))
+
+
+class ComparisonPublisherTests(TestCase):
+    def setUp(self):
+        self.publisher = publisher.ComparisonPublisher(Mock(opts=Mock(return_value=None)))
+        self.publisher.plain = True
+
+    def test_percentage_is_not_affected_by_unit_conversion(self):
+        line = self.publisher._line("Store size", 1024 ** 3, 2 * 1024 ** 3, "", "GB", treat_increase_as_improvement=False,
+                                    formatter=lambda b: b / 1024 ** 3)
+
+        self.assertEqual(["Store size", "", 1.0, 2.0, "+100.00% :red_circle:", "+1.00000", "GB"], line)
+
+    def test_marks_improvements_green_and_regressions_red(self):
+        for baseline, contender, treat_increase_as_improvement, circle in [
+            (100, 200, True, "green"), (100, 200, False, "red"), (200, 100, True, "red"), (200, 100, False, "green")]:
+            with self.subTest(contender=contender, treat_increase_as_improvement=treat_increase_as_improvement):
+                percentage_diff, _ = self.publisher._diff(baseline, contender, treat_increase_as_improvement)
+                self.assertTrue(percentage_diff.endswith(f":{circle}_circle:"))

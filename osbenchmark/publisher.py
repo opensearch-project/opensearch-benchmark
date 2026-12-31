@@ -503,7 +503,7 @@ class ComparisonPublisher:
 
     def _write_results(self, metrics_table, metrics_table_console):
         write_single_results(self.results_file, self.results_format, self.cwd, self.numbers_align,
-                            headers=["Metric", "Task", "Baseline", "Contender", "Diff", "Unit"],
+                            headers=["Metric", "Task", "Baseline", "Contender", "%Diff", "Diff", "Unit"],
                             data_plain=metrics_table, data_rich=metrics_table_console)
 
     def _publish_throughput(self, baseline_stats, contender_stats, task):
@@ -778,7 +778,6 @@ class ComparisonPublisher:
         else:
             # Calculate percentage difference: ((new - old) / old) * 100
             percentage_diff = ((contender - baseline) / baseline) * 100
-            percentage_diff = formatter(percentage_diff)
         diff = formatter(contender - baseline)
 
         if self.plain:
@@ -794,10 +793,11 @@ class ComparisonPublisher:
             color_smaller = console.format.green
             color_neutral = console.format.neutral
 
+        greater, smaller = (":green_circle:", ":red_circle:") if treat_increase_as_improvement else (":red_circle:", ":green_circle:")
         if percentage_diff > 5.0:
-            return color_greater("+%.2f%%" % percentage_diff)+" :red_circle:",color_greater("+%.5f" % diff)
+            return f"{color_greater('+%.2f%%' % percentage_diff)} {greater}", color_greater("+%.5f" % diff)
         elif percentage_diff < -5.0:
-            return color_smaller("%.2f%%" % percentage_diff)+" :green_circle:",color_smaller("%.5f" % diff)
+            return f"{color_smaller('%.2f%%' % percentage_diff)} {smaller}", color_smaller("%.5f" % diff)
         else:
             # tabulate needs this to align all values correctly
             return color_neutral("%.2f%%" % percentage_diff),color_neutral("%.5f" % diff)
