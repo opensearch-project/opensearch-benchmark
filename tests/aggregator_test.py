@@ -2,7 +2,7 @@ from unittest.mock import Mock, patch
 import pytest
 from osbenchmark import config
 from osbenchmark import metrics
-from osbenchmark import exceptions
+from osbenchmark import exceptions, workload
 from osbenchmark.aggregator import Aggregator, AggregatedResults
 
 @pytest.fixture
@@ -46,27 +46,17 @@ def aggregator(mock_config, mock_test_executions, mock_args, mock_test_store):
     return aggregator
 
 def test_count_iterations_for_each_op(aggregator):
-    mock_workload = Mock()
-    mock_task = Mock(spec=['name', 'iterations'])
-    mock_task.name = "op1"
-    mock_task.iterations = 5
-    mock_schedule = [mock_task]
-    mock_test_procedure = Mock(spec=['name', 'schedule'])
-    mock_test_procedure.name = "test_procedure_name"
-    mock_test_procedure.schedule = mock_schedule
-    mock_workload.test_procedures = [mock_test_procedure]
+    def task(name, iterations):
+        return workload.Task(name, workload.Operation(name, "search"), iterations=iterations)
 
-    mock_workload.find_test_procedure_or_default = Mock(return_value=mock_test_procedure)
-    mock_test_execution = Mock(test_execution_id="test1", workload_params={})
+    test_procedure = workload.TestProcedure("default", default=True, schedule=[
+        task("op1", 5), workload.Parallel([task("op2", 3), task("op3", None)])])
+    aggregator.loaded_workload = workload.Workload("unittest", test_procedures=[test_procedure])
+    aggregator.test_procedure_name = "default"
 
-    aggregator.loaded_workload = mock_workload
-    aggregator.test_procedure_name = "test_procedure_name"
+    aggregator.count_iterations_for_each_op(Mock(test_execution_id="test1", workload_params={"op1_iterations": 7}))
 
-    aggregator.count_iterations_for_each_op(mock_test_execution)
-
-    assert "test1" in aggregator.accumulated_iterations, "test1 not found in accumulated_iterations"
-    assert "op1" in aggregator.accumulated_iterations["test1"], "op1 not found in accumulated_iterations for test1"
-    assert aggregator.accumulated_iterations["test1"]["op1"] == 5
+    assert aggregator.accumulated_iterations["test1"] == {"op1": 7, "op2": 3, "op3": 1}
 
 def test_accumulate_results(aggregator):
     mock_test_run = Mock()
