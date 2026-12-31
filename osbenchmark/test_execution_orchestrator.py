@@ -98,6 +98,14 @@ class BenchmarkActor(actor.BenchmarkActor):
             self.coordinator.error = True
         self.send(self.start_sender, msg)
 
+    def receiveMsg_ChildActorExited(self, msg, sender):
+        if msg.childAddress not in (self.builder, self.main_worker_coordinator) or self.coordinator.error or self.coordinator.cancelled:
+            return
+        name = "Builder" if msg.childAddress == self.builder else "Worker coordinator"
+        self.logger.error("%s has exited prematurely. Aborting benchmark.", name)
+        self.coordinator.error = True
+        self.send(self.start_sender, actor.BenchmarkFailure(f"{name} has exited prematurely."))
+
     def receiveUnrecognizedMessage(self, msg, sender):
         self.logger.info("BenchmarkActor received unknown message [%s] (ignoring).", (str(msg)))
 
@@ -164,6 +172,7 @@ class BenchmarkActor(actor.BenchmarkActor):
     @actor.no_retry("test run orchestrator")  # pylint: disable=no-value-for-parameter
     def receiveMsg_EngineStopped(self, msg, sender):
         self.logger.info("Builder has stopped engine successfully.")
+        self.builder = None
         self.send(self.start_sender, Success())
 
 

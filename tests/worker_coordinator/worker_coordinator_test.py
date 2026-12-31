@@ -3211,3 +3211,30 @@ class SampleRoutingAndProgressUpdateTests(TestCase):
             joinpoint_reached.worker_timestamp,
             joinpoint_reached.task
         )
+
+
+class ChildActorExitedTests(TestCase):
+    def setUp(self):
+        self.actor = worker_coordinator.WorkerCoordinatorActor()
+        self.actor.send = mock.Mock()
+        self.actor.start_sender = "orchestrator"
+        self.actor.coordinator = mock.Mock(workers=["worker-0"])
+        self.actor.sample_post_processor_actor = "post-processor"
+
+    def exit(self, address):
+        self.actor.receiveMsg_ChildActorExited(mock.Mock(childAddress=address), sender=None)
+
+    def test_aborts_if_a_required_actor_exits_prematurely(self):
+        for address, name in [("worker-0", "Worker [0]"), ("post-processor", "Sample post processor")]:
+            with self.subTest(address=address):
+                self.exit(address)
+                target, failure = self.actor.send.call_args[0]
+                self.assertEqual("orchestrator", target)
+                self.assertEqual(f"{name} has exited prematurely.", failure.message)
+
+    def test_ignores_expected_exits(self):
+        self.exit("workload-preparator")
+        self.actor.status = "exiting"
+        self.exit("worker-0")
+        self.exit("post-processor")
+        self.actor.send.assert_not_called()

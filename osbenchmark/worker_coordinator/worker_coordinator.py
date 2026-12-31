@@ -712,16 +712,20 @@ class WorkerCoordinatorActor(actor.BenchmarkActor):
         self.status = "exiting"
 
     def receiveMsg_ChildActorExited(self, msg, sender):
-        # is it a worker?
         if msg.childAddress in self.coordinator.workers:
-            worker_index = self.coordinator.workers.index(msg.childAddress)
-            if self.status == "exiting":
-                self.logger.info("Worker [%d] has exited.", worker_index)
-            else:
-                self.logger.error("Worker [%d] has exited prematurely. Aborting benchmark.", worker_index)
-                self.send(self.start_sender, actor.BenchmarkFailure("Worker [{}] has exited prematurely.".format(worker_index)))
+            name = f"Worker [{self.coordinator.workers.index(msg.childAddress)}]"
+        elif msg.childAddress == self.sample_post_processor_actor:
+            name = "Sample post processor"
+        elif msg.childAddress == self.feedback_actor:
+            name = "Feedback actor"
         else:
             self.logger.info("A workload preparator has exited.")
+            return
+        if self.status == "exiting":
+            self.logger.info("%s has exited.", name)
+        else:
+            self.logger.error("%s has exited prematurely. Aborting benchmark.", name)
+            self.send(self.start_sender, actor.BenchmarkFailure(f"{name} has exited prematurely."))
 
     def receiveUnrecognizedMessage(self, msg, sender):
         self.logger.info("Main worker_coordinator received unknown message [%s] (ignoring).", str(msg))
