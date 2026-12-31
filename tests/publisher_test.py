@@ -153,7 +153,7 @@ class SummaryResultsPublisherTotalIndexingTimeTests(TestCase):
 
 class ComparisonPublisherTests(TestCase):
     def setUp(self):
-        self.publisher = publisher.ComparisonPublisher(Mock(opts=Mock(return_value=None)))
+        self.publisher = publisher.ComparisonPublisher(Mock(opts=lambda *_, default_value=None, **__: default_value))
         self.publisher.plain = True
 
     def test_percentage_is_not_affected_by_unit_conversion(self):

@@ -27,11 +27,10 @@ class Aggregator:
         test_execution_id = test_execution.test_execution_id
         self.accumulated_iterations[test_execution_id] = {}
 
-        for task in self.loaded_workload.find_test_procedure_or_default(self.test_procedure_name).schedule:
-            task_name = task.name
-            task_name_iterations = f"{task_name}_iterations"
-            iterations = int(workload_params.get(task_name_iterations, task.iterations or 1))
-            self.accumulated_iterations[test_execution_id][task_name] = iterations
+        for step in self.loaded_workload.find_test_procedure_or_default(self.test_procedure_name).schedule:
+            for task in step:
+                iterations = int(workload_params.get(f"{task.name}_iterations", task.iterations or 1))
+                self.accumulated_iterations[test_execution_id][task.name] = iterations
 
     def accumulate_results(self, test_execution: TestExecution) -> None:
         """Accumulate results from a single test run"""
