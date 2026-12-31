@@ -1194,8 +1194,8 @@ class WorkerCoordinator:
                     for client_id in clients:
                         client_allocations.add(client_id, self.allocations[client_id])
                         self.clients_per_worker[client_id] = worker_id
-                    # if load testing is enabled, create a shared state dictionary for this worker
-                    if redline_enabled or load_test_clients:
+                    # clients start disabled in a redline test, the feedback actor enables them through this shared state
+                    if redline_enabled:
                         self.shared_client_dict[worker_id] = self.manager.dict()
                         for client_id in clients:
                             self.shared_client_dict[worker_id][client_id] = False
