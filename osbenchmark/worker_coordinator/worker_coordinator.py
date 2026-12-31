@@ -2393,6 +2393,25 @@ class ThroughputCalculator:
         return throughput
 
 
+NO_AWAIT_OPERATION_TYPES = [workload.OperationType.Search.to_hyphenated_string(), workload.OperationType.VectorSearch.to_hyphenated_string()]
+
+
+def check_no_await(test_procedure):
+    """
+    :param test_procedure: The test procedure about to run with --no-await.
+    :raises SystemSetupError: If it has tasks that cannot run without awaiting responses. Without a target throughput, nothing
+                              would limit the number of requests in flight.
+    """
+    unsupported = [f"[{task.name}] ({task.operation.type})"
+                   for step in test_procedure.schedule
+                   for task in step
+                   if task.operation.type not in NO_AWAIT_OPERATION_TYPES or task.target_throughput is None]
+    if unsupported:
+        raise exceptions.SystemSetupError(
+            f"--no-await only supports {' and '.join(NO_AWAIT_OPERATION_TYPES)} tasks with a target-throughput. Test procedure "
+            f"[{test_procedure.name}] also has: {', '.join(unsupported)}. Select tasks with --include-tasks or --exclude-tasks.")
+
+
 class AsyncIoAdapter:
     def __init__(self, cfg, workload, task_allocations, sampler, profile_sampler, cancel, complete, abort_on_error,
                  shared_states=None, feedback_actor=None, error_queue=None, queue_lock=None):
@@ -2406,6 +2425,7 @@ class AsyncIoAdapter:
         self.abort_on_error = abort_on_error
         self.profiling_enabled = self.cfg.opts("worker_coordinator", "profiling")
         self.assertions_enabled = self.cfg.opts("worker_coordinator", "assertions")
+        self.no_await = self.cfg.opts("worker_coordinator", "no_await", mandatory=False, default_value=False)
         self.debug_event_loop = self.cfg.opts("system", "async.debug", mandatory=False, default_value=False)
         self.logger = logging.getLogger(__name__)
         self.shared_states = shared_states
@@ -2461,7 +2481,7 @@ class AsyncIoAdapter:
             # Now we need to ensure that we start partitioning parameters correctly in both cases. And that means we
             # need to start from (client) index 0 in both cases instead of 0 for indexA and 4 for indexB.
             schedule = schedule_for(task_allocation, params_per_task[task])
-            async_executor = AsyncExecutor(
+            async_executor = (AsyncNoAwaitExecutor if self.no_await else AsyncExecutor)(
                 client_id, task, schedule, clients, self.sampler, self.profile_sampler, self.cancel, self.complete,
                 task.error_behavior(self.abort_on_error), self.cfg, self.shared_states, self.feedback_actor, self.error_queue, self.queue_lock)
             final_executor = AsyncProfiler(async_executor) if self.profiling_enabled else async_executor
@@ -2795,6 +2815,124 @@ class AsyncExecutor:
                 )
                 self.complete.set()
             await self._cleanup()
+
+
+class AsyncNoAwaitExecutor(AsyncExecutor):
+    def __init__(self, client_id, task, schedule, opensearch, sampler, profile_sampler, cancel, complete, on_error,
+                 config=None, shared_states=None, feedback_actor=None, error_queue=None, queue_lock=None):
+        """
+        Fire-and-forget executor for maximum throughput without response handling or metrics collection.
+        Only supports search queries.
+        """
+        super().__init__(
+            client_id, task, schedule, opensearch, sampler, profile_sampler, cancel, complete, on_error,
+            config, shared_states, feedback_actor, error_queue, queue_lock
+        )
+        self._inflight_tasks = set()
+        self._dispatched = 0
+        self._failed = 0
+
+    async def _async_no_await_request(self, params: dict, expected_scheduled_time: float, total_start: float) -> None:
+        """Execute a request in fire-and-forget mode - no response handling or metrics collection."""
+        # always give control to the event loop, so that requests are sent even if this client is behind its schedule
+        await asyncio.sleep(max(0, total_start + expected_scheduled_time - time.perf_counter()))
+
+        processing_start = time.perf_counter()
+        self.logger.debug("Client [%s] executing request at processing_start [%s]", self.client_id, processing_start)
+        self.schedule_handle.before_request(processing_start)
+
+        request_params = dict(params or {})
+        request_params["fire_and_forget"] = True
+        runner_instance = self.runner
+
+        self.logger.debug("Client [%s] creating direct fire-and-forget task", self.client_id)
+
+        async def fire_and_forget_runner():
+            try:
+                context_manager = await self._prepare_context_manager(request_params)
+                async with context_manager:
+                    async with runner_instance:
+                        await runner_instance(self.opensearch, request_params)
+            except Exception:
+                self._failed += 1
+                self.logger.debug(
+                    "No-await request failed for client [%s].",
+                    self.client_id,
+                    exc_info=True
+                )
+
+        self._dispatched += 1
+        task = asyncio.create_task(fire_and_forget_runner())
+        self._inflight_tasks.add(task)
+
+        def handle_task_completion(completed_task):
+            self._inflight_tasks.discard(completed_task)
+            if not completed_task.cancelled():
+                completed_task.exception()
+
+        task.add_done_callback(handle_task_completion)
+
+        processing_end = time.perf_counter()
+        # Minimal metrics - just mark the request as sent
+        self.schedule_handle.after_request(processing_end, 1, "ops", {"success": True, "fire_and_forget": True})
+
+    async def __call__(self, *args, **kwargs):
+        self.task_completes_parent = self.task.completes_parent
+        total_start = time.perf_counter()
+
+        self.logger.debug("Initializing no-await schedule for client id [%s].", self.client_id)
+        schedule = self.schedule_handle()
+        self.schedule_handle.start()
+        rampup_wait_time = self.schedule_handle.ramp_up_wait_time
+
+        await self._wait_for_rampup(rampup_wait_time)
+
+        self.logger.debug("Entering no-await main loop for client id [%s].", self.client_id)
+        try:
+            async for expected_scheduled_time, sample_type, _, runner, params in schedule:
+                self.expected_scheduled_time = expected_scheduled_time
+                self.sample_type = sample_type
+                self.runner = runner
+
+                if self.cancel.is_set():
+                    self.logger.info("User cancelled execution.")
+                    break
+
+                # Fire and forget mode - don't wait for responses
+                await self._async_no_await_request(params, expected_scheduled_time, total_start)
+
+                # Check completion status
+                if self.complete.is_set():
+                    self.logger.info("Task [%s] is considered completed due to external event.", self.task)
+                    break
+        except BaseException as e:
+            self.logger.exception("Could not execute no-await schedule")
+            raise exceptions.BenchmarkError(f"Cannot run task [{self.task}]: {e}") from None
+        finally:
+            # Drain any in-flight fire-and-forget tasks before exiting. The dispatch
+            # loop completes very quickly (it just creates background tasks), so without
+            # this drain the event loop would be torn down and pending HTTP requests
+            # would be destroyed mid-flight. This also keeps metric samples flowing
+            # while the requests complete.
+            inflight_tasks = set(self._inflight_tasks)
+            if inflight_tasks:
+                self.logger.info(
+                    "Client [%s] draining [%d] in-flight fire-and-forget tasks before exit...",
+                    self.client_id, len(inflight_tasks)
+                )
+                await asyncio.gather(*inflight_tasks, return_exceptions=True)
+            if self._failed:
+                console.warn(f"[{self._failed}] of [{self._dispatched}] requests of client [{self.client_id}] failed in task [{self.task}].",
+                             logger=self.logger)
+
+            if self.task_completes_parent:
+                self.logger.info(
+                    "Task [%s] completes parent. Client id [%s] is finished executing it and signals completion.",
+                    self.task, self.client_id
+                )
+                self.complete.set()
+            await self._cleanup()
+
 
 request_context_holder = client.RequestContextHolder()
 

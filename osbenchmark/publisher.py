@@ -226,7 +226,7 @@ class SummaryResultsPublisher:
                 warnings.append("No throughput metrics available for [%s]. Likely cause: Error rate is %.1f%%. Please check the logs."
                                 % (op, error_rate * 100))
             else:
-                warnings.append("No throughput metrics available for [%s]. Likely cause: The benchmark ended already during warmup." % op)
+                warnings.append("No throughput metrics available for [%s]. Likely cause: The benchmark ended already during warmup or ran with --no-await." % op)
 
     def write_results(self, metrics_table):
         write_single_results(self.results_file, self.results_format, self.cwd, self.numbers_align,
