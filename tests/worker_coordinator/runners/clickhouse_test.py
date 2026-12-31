@@ -9,8 +9,9 @@ import json
 from types import SimpleNamespace
 from unittest import mock
 
+import aiohttp
 import pytest
-from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from osbenchmark import exceptions, workload
 from osbenchmark.context import RequestContextHolder
@@ -109,6 +110,22 @@ def test_failed_query_is_reported_as_error():
 
     assert response["success"] is False
     assert response["error-type"] == "clickhouse"
+
+
+
+@pytest.mark.parametrize("cause, aborts", [(aiohttp.ServerDisconnectedError(), True), (aiohttp.ServerTimeoutError(), False)])
+def test_aborts_only_if_clickhouse_is_unreachable(cause, aborts):
+    error = OperationalError("Network Error")
+    error.__cause__ = cause
+    clickhouse = FakeClickHouse()
+    clickhouse.client.query.side_effect = error
+    params = {"index": "logs", "body": {"sql": "SELECT 1"}}
+
+    if aborts:
+        with pytest.raises(OperationalError):
+            run(runners.ClickHouseQuery(), params, clickhouse)
+    else:
+        assert run(runners.ClickHouseQuery(), params, clickhouse)[0]["success"] is False
 
 
 def test_scroll_stops_at_last_page():

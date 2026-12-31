@@ -29,6 +29,13 @@ def request_errors():
 
 
 def failure(weight, unit, e):
+    """
+    :return: The result of a failed request.
+    :raises: The error itself if ClickHouse is not reachable, which aborts the benchmark as it does for OpenSearch.
+    """
+    import aiohttp  # pylint: disable=import-outside-toplevel
+    if isinstance(e.__cause__, aiohttp.ClientConnectionError) and not isinstance(e.__cause__, aiohttp.ServerTimeoutError):
+        raise e
     return {"weight": weight, "unit": unit, "success": False, "error-type": "clickhouse", "error-description": str(e)}
 
 
