@@ -514,9 +514,10 @@ class TestCloudWatchTestExecutionStoreReads:
         assert len(runs) == 1
         assert runs[0].test_execution_id == "run-abc"
         q = fake_logs_client.start_query_calls[-1]["queryString"]
-        assert '| sort @timestamp desc\n| dedup `test-execution-id`' in q
+        # Logs Insights rejects a limit after dedup if the request has a limit, too
+        assert q.endswith('| sort @timestamp desc\n| dedup `test-execution-id`')
+        assert fake_logs_client.start_query_calls[-1]["limit"] == 20
         assert 'environment = "default"' in q
-        assert "limit 20" in q
 
     def test_list_empty(self, fake_logs_client, cw_config):
         fake_logs_client.queue_query_results([])
@@ -600,8 +601,9 @@ class _FakeCW:
 
 
 class _Run:
-    def __init__(self, test_execution_id):
+    def __init__(self, test_execution_id, timestamp=0):
         self.test_execution_id = test_execution_id
+        self.test_execution_timestamp = timestamp
 
 
 class TestFileBackedComposite:
@@ -629,13 +631,11 @@ class TestFileBackedComposite:
 
     def test_list_merges_and_dedupes(self):
         f = _FakeFile()
-        f.runs["a"] = _Run("a")
-        f.runs["b"] = _Run("b")
+        f.runs = {"a": _Run("a", timestamp=1), "b": _Run("b", timestamp=3)}
         cw = _FakeCW()
-        cw.list_result = [_Run("b"), _Run("c")]  # b dup'd, c CW-only
+        cw.list_result = [_Run("b", timestamp=3), _Run("c", timestamp=2)]  # b dup'd, c CW-only
         c = FileBackedCompositeTestExecutionStore(cw, f)
-        ids = [r.test_execution_id for r in c.list()]
-        assert ids == ["a", "b", "c"]
+        assert [r.test_execution_id for r in c.list()] == ["b", "c", "a"]
 
     def test_list_degrades_gracefully_on_cw_error(self):
         class _FailingCW:

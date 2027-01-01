@@ -154,8 +154,7 @@ class CloudWatchTestExecutionStore(TestExecutionStore):
             f'| filter environment = "{env_filter}"\n'
             f'| sort @timestamp desc\n'
             # a test execution is stored when it starts and again with its results, keep only the latest one
-            f'| dedup `test-execution-id`\n'
-            f'| limit {self._max_results()}'
+            f'| dedup `test-execution-id`'
         )
         rows = insights.run_query(
             self._logs_client(),
@@ -253,7 +252,7 @@ class FileBackedCompositeTestExecutionStore:
                 "CloudWatch test-execution listing failed (%s); falling back to "
                 "file-store results only.", e)
             cw_executions = []
-        return file_executions + cw_executions
+        return sorted(file_executions + cw_executions, key=lambda run: run.test_execution_timestamp, reverse=True)
 
 
 def _escape(value) -> str:
