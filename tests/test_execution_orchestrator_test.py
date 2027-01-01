@@ -24,11 +24,14 @@
 
 import os
 import re
+import signal
 import unittest.mock as mock
 
+import psutil
 import pytest
 
 from osbenchmark import config, exceptions, test_run_orchestrator
+from osbenchmark.actor import BenchmarkCancelled
 
 
 @pytest.fixture
@@ -123,3 +126,55 @@ def test_runs_a_default_pipeline(benchmark_only_pipeline):
     test_run_orchestrator.run(cfg)
 
     benchmark_only_pipeline.target.assert_called_once_with(cfg)
+
+
+@pytest.mark.parametrize("address, cancelled, message", [
+    ("coordinator", False, "Worker coordinator has exited prematurely."),
+    ("builder", False, "Builder has exited prematurely."),
+    ("coordinator", True, None),
+    ("other", False, None),
+])
+@mock.patch("osbenchmark.actor.log.post_configure_actor_logging")
+def test_aborts_if_a_child_actor_exits_prematurely(_, address, cancelled, message):
+    actor = test_run_orchestrator.BenchmarkActor()
+    actor.send = mock.Mock()
+    actor.builder, actor.main_worker_coordinator = "builder", "coordinator"
+    actor.coordinator = mock.Mock(cancelled=cancelled, error=False)
+
+    actor.receiveMsg_ChildActorExited(mock.Mock(childAddress=address), sender=None)
+
+    assert [call[0][1].message for call in actor.send.call_args_list] == ([message] if message else [])
+
+
+@pytest.mark.parametrize("ask_results", [[1, KeyboardInterrupt(), None], [1, BenchmarkCancelled()]])
+@mock.patch("osbenchmark.test_run_orchestrator.signal.signal")
+@mock.patch("osbenchmark.test_run_orchestrator.actor.bootstrap_actor_system")
+def test_cancelled_benchmark_is_not_successful(bootstrap_actor_system, set_signal_handler, ask_results):
+    actor_system = bootstrap_actor_system.return_value
+    actor_system.ask.side_effect = ask_results
+
+    with pytest.raises(exceptions.BenchmarkError, match="The benchmark was cancelled"):
+        test_run_orchestrator.run_test(config.Config())
+
+    set_signal_handler.assert_called_once_with(signal.SIGTERM, signal.default_int_handler)
+    actor_system.tell.assert_called_once()
+
+
+@mock.patch("osbenchmark.test_run_orchestrator.psutil.Process")
+def test_waits_for_the_result_while_the_benchmark_actor_is_alive(process):
+    actor_system = mock.Mock()
+    actor_system.ask.side_effect = [42, None]
+    actor_system.listen.side_effect = [None, "result"]
+
+    assert test_run_orchestrator.wait_for_result(actor_system, "actor", "setup") == "result"
+    process.assert_called_with(42)
+
+
+@mock.patch("osbenchmark.test_run_orchestrator.psutil.Process", side_effect=psutil.NoSuchProcess(42))
+def test_fails_if_the_benchmark_actor_has_died(_):
+    actor_system = mock.Mock()
+    actor_system.ask.side_effect = [42, None]
+    actor_system.listen.return_value = None
+
+    with pytest.raises(exceptions.BenchmarkError, match="exited prematurely"):
+        test_run_orchestrator.wait_for_result(actor_system, "actor", "setup")

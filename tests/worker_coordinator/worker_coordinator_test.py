@@ -261,7 +261,8 @@ class WorkerCoordinatorTests(TestCase):
         task = self.workload.find_test_procedure_or_default("default").schedule[0]
         original_clients = task.clients
 
-        d = worker_coordinator.WorkerCoordinator(self.create_test_worker_coordinator_target(), self.cfg,
+        target = self.create_test_worker_coordinator_target()
+        d = worker_coordinator.WorkerCoordinator(target, self.cfg,
                                             os_client_factory_class=WorkerCoordinatorTests.StaticClientFactory)
 
         d.prepare_benchmark(t=self.workload)
@@ -271,6 +272,9 @@ class WorkerCoordinatorTests(TestCase):
         self.assertEqual(original_clients, 4)
         self.assertEqual(task.clients, 100)
         self.assertEqual(task.params["target-throughput"], 100)
+        # clients with a shared state don't send requests until the feedback actor of a redline test enables them
+        for call in target.start_worker.call_args_list:
+            self.assertNotIn("shared_states", call[1])
 
 
 def op(name, operation_type):
@@ -2476,3 +2480,30 @@ class TaskRampDownTests(TestCase):
 
         # Different ramp_down should produce different hashes
         self.assertNotEqual(hash(task1), hash(task2))
+
+
+class ChildActorExitedTests(TestCase):
+    def setUp(self):
+        self.actor = worker_coordinator.WorkerCoordinatorActor()
+        self.actor.send = mock.Mock()
+        self.actor.start_sender = "orchestrator"
+        self.actor.coordinator = mock.Mock(workers=["worker-0"])
+        self.actor.feedback_actor = "feedback"
+
+    def exit(self, address):
+        self.actor.receiveMsg_ChildActorExited(mock.Mock(childAddress=address), sender=None)
+
+    def test_aborts_if_a_required_actor_exits_prematurely(self):
+        for address, name in [("worker-0", "Worker [0]"), ("feedback", "Feedback actor")]:
+            with self.subTest(address=address):
+                self.exit(address)
+                target, failure = self.actor.send.call_args[0]
+                self.assertEqual("orchestrator", target)
+                self.assertEqual(f"{name} has exited prematurely.", failure.message)
+
+    def test_ignores_expected_exits(self):
+        self.exit("workload-preparator")
+        self.actor.status = "exiting"
+        self.exit("worker-0")
+        self.exit("feedback")
+        self.actor.send.assert_not_called()

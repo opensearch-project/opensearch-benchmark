@@ -113,3 +113,22 @@ class FormatterTests(TestCase):
         self.assertEqual(len(result_aggregated), 4)
         self.assertEqual(result_aggregated[0][2], 95)  # baseline overall_min
         self.assertEqual(result_aggregated[3][3], 205)  # contender overall_max
+
+
+class ComparisonPublisherTests(TestCase):
+    def setUp(self):
+        self.publisher = publisher.ComparisonPublisher(Mock(opts=lambda *_, default_value=None, **__: default_value))
+        self.publisher.plain = True
+
+    def test_percentage_is_not_affected_by_unit_conversion(self):
+        line = self.publisher._line("Store size", 1024 ** 3, 2 * 1024 ** 3, "", "GB", treat_increase_as_improvement=False,
+                                    formatter=lambda b: b / 1024 ** 3)
+
+        self.assertEqual(["Store size", "", 1.0, 2.0, "+100.00% :red_circle:", "+1.00000", "GB"], line)
+
+    def test_marks_improvements_green_and_regressions_red(self):
+        for baseline, contender, treat_increase_as_improvement, circle in [
+            (100, 200, True, "green"), (100, 200, False, "red"), (200, 100, True, "red"), (200, 100, False, "green")]:
+            with self.subTest(contender=contender, treat_increase_as_improvement=treat_increase_as_improvement):
+                percentage_diff, _ = self.publisher._diff(baseline, contender, treat_increase_as_improvement)
+                self.assertTrue(percentage_diff.endswith(f":{circle}_circle:"))

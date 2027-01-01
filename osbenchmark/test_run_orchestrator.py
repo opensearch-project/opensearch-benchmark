@@ -23,10 +23,13 @@
 # under the License.
 
 import collections
+import datetime
 import logging
 import os
+import signal
 import sys
 
+import psutil
 import tabulate
 import thespian.actors
 
@@ -82,6 +85,10 @@ class Success:
     pass
 
 
+class GetProcessId:
+    pass
+
+
 class BenchmarkActor(actor.BenchmarkActor):
     def __init__(self):
         super().__init__()
@@ -96,6 +103,17 @@ class BenchmarkActor(actor.BenchmarkActor):
         if self.coordinator:
             self.coordinator.error = True
         self.send(self.start_sender, msg)
+
+    def receiveMsg_GetProcessId(self, msg, sender):
+        self.send(sender, os.getpid())
+
+    def receiveMsg_ChildActorExited(self, msg, sender):
+        if msg.childAddress not in (self.builder, self.main_worker_coordinator) or self.coordinator.error or self.coordinator.cancelled:
+            return
+        name = "Builder" if msg.childAddress == self.builder else "Worker coordinator"
+        self.logger.error("%s has exited prematurely. Aborting benchmark.", name)
+        self.coordinator.error = True
+        self.send(self.start_sender, actor.BenchmarkFailure(f"{name} has exited prematurely."))
 
     def receiveUnrecognizedMessage(self, msg, sender):
         self.logger.info("BenchmarkActor received unknown message [%s] (ignoring).", (str(msg)))
@@ -163,6 +181,7 @@ class BenchmarkActor(actor.BenchmarkActor):
     @actor.no_retry("test run orchestrator")  # pylint: disable=no-value-for-parameter
     def receiveMsg_EngineStopped(self, msg, sender):
         self.logger.info("Builder has stopped engine successfully.")
+        self.builder = None
         self.send(self.start_sender, Success())
 
 
@@ -276,18 +295,40 @@ class BenchmarkCoordinator:
         self.metrics_store.close()
 
 
+def wait_for_result(actor_system, benchmark_actor, setup):
+    """
+    Asks the benchmark actor to run the benchmark and waits for its result. Thespian doesn't report if the actor's process has died, so
+    this checks it regularly.
+    """
+    interval = datetime.timedelta(seconds=5)
+    process_id = actor_system.ask(benchmark_actor, GetProcessId())
+    result = actor_system.ask(benchmark_actor, setup, interval)
+    while result is None:
+        try:
+            alive = psutil.Process(process_id).status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            alive = False
+        result = actor_system.listen(interval if alive else 0)
+        if result is None and not alive:
+            raise exceptions.BenchmarkError("The benchmark actor has exited prematurely.")
+    return result
+
+
 def run_test(cfg, sources=False, distribution=False, external=False, docker=False):
     logger = logging.getLogger(__name__)
     # at this point an actor system has to run and we should only join
     actor_system = actor.bootstrap_actor_system(try_join=True)
     benchmark_actor = actor_system.createActor(BenchmarkActor, targetActorRequirements={"coordinator": True})
+    # cancel the benchmark on SIGTERM as well, otherwise the actors would keep sending requests after this process has exited
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        result = actor_system.ask(benchmark_actor, Setup(cfg, sources, distribution, external, docker))
+        result = wait_for_result(actor_system, benchmark_actor, Setup(cfg, sources, distribution, external, docker))
         if isinstance(result, Success):
             logger.info("OSB has finished successfully.")
         # may happen if one of the load generators has detected that the user has cancelled the benchmark.
         elif isinstance(result, actor.BenchmarkCancelled):
             logger.info("User has cancelled the benchmark (detected by actor).")
+            raise exceptions.BenchmarkError("The benchmark was cancelled.")
         elif isinstance(result, actor.BenchmarkFailure):
             logger.error("A benchmark failure has occurred")
             raise exceptions.BenchmarkError(result.message, result.cause)
@@ -298,6 +339,7 @@ def run_test(cfg, sources=False, distribution=False, external=False, docker=Fals
         # notify the coordinator so it can properly handle this state. Do it blocking so we don't have a test run between this message
         # and the actor exit request.
         actor_system.ask(benchmark_actor, actor.BenchmarkCancelled())
+        raise exceptions.BenchmarkError("The benchmark was cancelled.") from None
     finally:
         logger.info("Telling benchmark actor to exit.")
         actor_system.tell(benchmark_actor, thespian.actors.ActorExitRequest())

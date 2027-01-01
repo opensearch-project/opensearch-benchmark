@@ -1553,8 +1553,7 @@ class FileTestRunStore(TestRunStore):
 
         if custom_output_path:
             dest = os.path.expanduser(custom_output_path)
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            print("[DEBUG]: ", dest)
+            io.ensure_dir(os.path.dirname(dest))
             with open(dest, 'w', encoding='utf-8') as f:
                 f.write(html_content)
             console.info(f"HTML report saved to: {dest}")
@@ -1564,7 +1563,6 @@ class FileTestRunStore(TestRunStore):
         else:
             # Use default behavior
             report_file = os.path.join(paths.test_run_root(self.cfg, test_run_id=test_run.test_run_id), "test_run_report.html")
-            print("[DEBUG]: ", report_file)
             with open(report_file, mode="w", encoding="utf-8") as f:
                 f.write(html_content)
             if open_browser:
