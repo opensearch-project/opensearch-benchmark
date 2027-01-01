@@ -21,6 +21,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+import os
 import random
 import unittest.mock as mock
 
@@ -30,6 +31,13 @@ from osbenchmark.utils import net
 
 
 class TestNetUtils:
+    @pytest.mark.parametrize("platform, env, expected", [
+        ("darwin", {}, "*"), ("darwin", {"https_proxy": "http://proxy:3128"}, None), ("linux", {}, None)])
+    def test_disables_system_proxy_lookup_on_macos(self, platform, env, expected):
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("sys.platform", platform):
+            net.init()
+            assert os.environ.get("no_proxy") == expected
+
     # Mocking boto3 objects directly is too complex so we keep all code in a helper function and mock this instead
     @pytest.mark.parametrize("seed", range(1))
     @mock.patch("osbenchmark.utils.net._download_from_s3_bucket")
