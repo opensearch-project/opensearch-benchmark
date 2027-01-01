@@ -206,60 +206,72 @@ def open_store(fake_logs_client, cw_config):
     return _open
 
 
+def stats_row(task, sample_type="normal", **values):
+    return {"Task": task, "OperationType": "search", "SampleType": sample_type,
+            "count": 2, "min": 1.0, "max": 3.0, "sum": 4.0, "unit": "ms", "p_50": 2.0, "p_99": 2.9, "p_99_9": 2.95, "p_100": 3.0, **values}
+
+
+class TestGroupedStats:
+    @pytest.fixture
+    def store(self, fake_logs_client, open_store):
+        fake_logs_client.queue_query_results(make_insights_rows([
+            stats_row("term"), stats_row("term", sample_type="warmup", max=9.0), stats_row("match", max=5.0)]))
+        return open_store()
+
+    def test_reads_the_statistics_of_all_tasks_with_one_query(self, fake_logs_client, store):
+        for task, maximum in [("term", 3.0), ("match", 5.0)]:
+            assert store.get_stats("service_time", task, "search", SampleType.Normal) == \
+                {"count": 2, "min": 1.0, "max": maximum, "avg": 2.0, "sum": 4.0}
+            assert store.get_percentiles("service_time", task, "search", SampleType.Normal, ["50.0", 99, 99.9, 100]) == \
+                {"50.0": 2.0, "99": 2.9, "99.9": 2.95, "100": 3.0}
+            assert store.get_unit("service_time", task, "search") == "ms"
+
+        assert len(fake_logs_client.start_query_calls) == 1
+        query = fake_logs_client.start_query_calls[0]["queryString"]
+        assert query.endswith("by Task, OperationType, SampleType")
+        # pct() doesn't accept 100
+        assert "pct(`service_time`, 99.9) as p_99_9, pct(`service_time`, 99.99) as p_99_99, max(`service_time`) as p_100" in query
+
+    def test_combines_groups(self, store):
+        assert store.get_stats("service_time") == {"count": 6, "min": 1.0, "max": 9.0, "avg": 2.0, "sum": 12.0}
+        assert store.get_task_end_time("term") == 9.0
+
+    def test_no_samples(self, store):
+        assert store.get_stats("service_time", "other") is None
+        assert store.get_percentiles("service_time", "other") is None
+        assert store.get_unit("service_time", "other") is None
+        assert store.get_task_end_time("other") is None
+
+    @pytest.mark.parametrize("sample_type, percentiles", [(None, [50]), (SampleType.Normal, [75])])
+    def test_queries_other_percentiles_and_combined_groups_separately(self, fake_logs_client, store, sample_type, percentiles):
+        store.get_percentiles("service_time", "term", "search", sample_type, percentiles)
+
+        assert len(fake_logs_client.start_query_calls) == 2
+        query = fake_logs_client.start_query_calls[1]["queryString"]
+        assert 'Task = "term"' in query and f"pct(`service_time`, {percentiles[0]}) as p_{percentiles[0]}" in query
+
+    def test_reads_again_after_shipping_samples(self, fake_logs_client, store):
+        store.get_stats("service_time")
+        store.put_value_cluster_level(name="service_time", value=1.0, unit="ms")
+        store.flush(refresh=False)
+        store.get_stats("service_time")
+
+        assert len(fake_logs_client.start_query_calls) == 2
+
+    @pytest.mark.parametrize("samples, expected", [({"true": 95, "false": 5}, 0.05), ({"0": 10}, 1.0), ({"1": 10}, 0.0), ({}, 0.0)])
+    def test_error_rate(self, fake_logs_client, open_store, samples, expected):
+        fake_logs_client.queue_query_results(make_insights_rows(
+            [{"Task": "term", "SampleType": "normal", "meta.success": k, "samples": v} for k, v in samples.items()]))
+
+        assert open_store().get_error_rate("term", sample_type=SampleType.Normal) == pytest.approx(expected)
+
+
 class TestMetricsStoreReads:  # pylint: disable=too-many-public-methods
-    def test_get_stats_happy_path(self, fake_logs_client, open_store):
-        fake_logs_client.queue_query_results(make_insights_rows([
-            {"min": "1.0", "max": "10.0", "avg": "5.5",
-             "sum": "55.0", "count": "10"}
-        ]))
-        store = open_store()
-        stats = store.get_stats("service_time", task="term")
-        assert stats == {"count": 10, "min": 1.0, "max": 10.0,
-                         "avg": 5.5, "sum": 55.0}
-        q = fake_logs_client.start_query_calls[-1]["queryString"]
-        assert 'Task = "term"' in q
-        assert 'service_time' in q
 
-    def test_get_stats_empty(self, fake_logs_client, open_store):
-        fake_logs_client.queue_query_results([])
-        store = open_store()
-        stats = store.get_stats("x")
-        assert stats == {"count": 0, "min": None, "max": None,
-                         "avg": None, "sum": None}
 
-    @pytest.mark.parametrize("rows, expected", [([{"max": "1800.5", "count": "3"}], 1800.5), ([], None)])
-    def test_get_task_end_time(self, fake_logs_client, open_store, rows, expected):
-        fake_logs_client.queue_query_results(make_insights_rows(rows))
-        assert open_store().get_task_end_time("bulk") == expected
-        assert "task_end_time" in fake_logs_client.start_query_calls[-1]["queryString"]
 
-    def test_get_percentiles_uses_max_for_p100(self, fake_logs_client, open_store):
-        fake_logs_client.queue_query_results(make_insights_rows([
-            {"p_99": "12.3", "p_99_9": "15.7", "p_100": "20.0",
-             "count": "1000"}
-        ]))
-        store = open_store()
-        result = store.get_percentiles("service_time")
-        assert list(result.keys()) == ["99", "99.9", "100"]
-        # Critical: Insights rejects pct(field, 100), must use max()
-        q = fake_logs_client.start_query_calls[-1]["queryString"]
-        assert "pct(`service_time`, 99)" in q
-        assert "max(`service_time`) as `p_100`" in q
-        assert "pct(`service_time`, 100)" not in q
 
-    def test_get_percentiles_no_hits_returns_none(self, fake_logs_client, open_store):
-        fake_logs_client.queue_query_results(
-            make_insights_rows([{"count": "0"}]))
-        store = open_store()
-        assert store.get_percentiles("x") is None
 
-    def test_get_percentiles_custom_values(self, fake_logs_client, open_store):
-        fake_logs_client.queue_query_results(make_insights_rows([
-            {"p_50": "1", "p_95": "2", "count": "100"}
-        ]))
-        store = open_store()
-        result = store.get_percentiles("x", percentiles=[50, 95])
-        assert list(result.keys()) == ["50", "95"]
 
     def test_get_one_returns_mapped_value(self, fake_logs_client, open_store):
         fake_logs_client.queue_query_results(make_insights_rows([
@@ -287,43 +299,14 @@ class TestMetricsStoreReads:  # pylint: disable=too-many-public-methods
         assert val == 1234.5
         assert isinstance(val, float)
 
-    def test_get_unit(self, fake_logs_client, open_store):
-        # MetricsStore.get_unit calls _get with mapper=lambda doc: doc["unit"].
-        # Store must expose Unit in the doc shape.
-        fake_logs_client.queue_query_results(make_insights_rows([
-            {"service_time": "12.3", "Unit": "ms", "Task": "term",
-             "OperationType": "search", "SampleType": "normal"}
-        ]))
-        store = open_store()
-        unit = store.get_unit("service_time", task="term")
-        assert unit == "ms"
 
     def test_get_one_empty(self, fake_logs_client, open_store):
         fake_logs_client.queue_query_results([])
         store = open_store()
         assert store.get_one("service_time") is None
 
-    def test_get_error_rate(self, fake_logs_client, open_store):
-        fake_logs_client.queue_query_results(make_insights_rows([
-            {"meta.success": "true", "samples": "95"},
-            {"meta.success": "false", "samples": "5"},
-        ]))
-        store = open_store()
-        assert abs(store.get_error_rate("term") - 0.05) < 1e-9
 
-    def test_get_error_rate_all_errors(self, fake_logs_client, open_store):
-        fake_logs_client.queue_query_results(make_insights_rows([
-            {"meta.success": "false", "samples": "10"}
-        ]))
-        store = open_store()
-        assert store.get_error_rate("term") == 1.0
 
-    def test_get_error_rate_all_success(self, fake_logs_client, open_store):
-        fake_logs_client.queue_query_results(make_insights_rows([
-            {"meta.success": "true", "samples": "10"}
-        ]))
-        store = open_store()
-        assert store.get_error_rate("term") == 0.0
 
     def test_get_returns_raw_values(self, fake_logs_client, open_store):
         fake_logs_client.queue_query_results(make_insights_rows([
@@ -348,7 +331,7 @@ class TestMetricsStoreReads:  # pylint: disable=too-many-public-methods
     def test_sample_type_enum_lowercased(self, fake_logs_client, open_store):
         fake_logs_client.queue_query_results([])
         store = open_store()
-        store.get_stats("x", sample_type=SampleType.Normal)
+        store.get_one("x", sample_type=SampleType.Normal)
         q = fake_logs_client.start_query_calls[-1]["queryString"]
         assert 'SampleType = "normal"' in q
 
@@ -376,8 +359,7 @@ class TestMetricsStoreReads:  # pylint: disable=too-many-public-methods
         fake_logs_client.start_query = boom
 
         store = open_store()
-        assert store.get_stats("x") == {"count": 0, "min": None, "max": None,
-                                         "avg": None, "sum": None}
+        assert store.get_stats("x") is None
         assert store.get_percentiles("x") is None
         assert store.get_error_rate("term") == 0.0
         assert store.get_one("x") is None
@@ -387,7 +369,7 @@ class TestMetricsStoreReads:  # pylint: disable=too-many-public-methods
         # Backticks and quotes must not break out of the literal.
         fake_logs_client.queue_query_results([])
         store = open_store()
-        store.get_stats("service_time", task='evil"; drop; `')
+        store.get_one("service_time", task='evil"; drop; `')
         q = fake_logs_client.start_query_calls[-1]["queryString"]
         # The Task literal must not contain raw " or `
         task_part = q[q.index("Task ="):q.index("Task =") + 60]

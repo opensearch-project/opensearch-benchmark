@@ -144,6 +144,8 @@ class CloudWatchMetricsStore(MetricsStore):
         self._buffered_bytes = 0
         # number of events shipped per log stream, including those of other processes (see bulk_add)
         self._shipped_events = collections.defaultdict(int)
+        # statistics of each metric per task, see _grouped_stats
+        self._stats_cache = {}
 
     def open(self, test_execution_id=None, test_execution_timestamp=None,
              workload_name=None, test_procedure_name=None,
@@ -274,6 +276,7 @@ class CloudWatchMetricsStore(MetricsStore):
             self._buffered_bytes = prior_bytes + self._buffered_bytes
             raise
         self._shipped_events[self._log_stream_name()] += sent
+        self._stats_cache.clear()
         sw.stop()
         self.logger.info(
             "CloudWatch datastore: shipped %d EMF events to %s in %.3fs",
@@ -630,99 +633,84 @@ class CloudWatchMetricsStore(MetricsStore):
             return None
         return mapper(self._row_to_doc(rows[0], name))
 
+    # The percentiles that results contain by default. Others need a query of their own.
+    _GROUPED_PERCENTILES = (50, 90, 99, 99.9, 99.99, 100)
+
+    def _grouped_stats(self, name):
+        """
+        Queries the statistics of a metric for all tasks at once and caches them. Calculating the results of a test
+        execution reads many statistics for every task, which would be too slow and expensive with a query for each.
+        """
+        if name not in self._stats_cache:
+            field = f"`{self._field_name(name)}`"
+            functions = ", ".join([f"min({field}) as min", f"max({field}) as max", f"sum({field}) as sum", "count(*) as count",
+                                   "latest(Unit) as unit", *(_percentile(field, p) for p in self._GROUPED_PERCENTILES)])
+            self._stats_cache[name] = self._run_insights(
+                f"filter {self._filter_clause(name, None, None, None, None)}\n"
+                f"| stats {functions} by Task, OperationType, SampleType")
+        return self._stats_cache[name]
+
+    @staticmethod
+    def _matching(rows, task, operation_type, sample_type):
+        expected = {"Task": task, "OperationType": operation_type, "SampleType": sample_type.name.lower() if sample_type else None}
+        return [row for row in rows if all(value is None or row.get(field) == value for field, value in expected.items())]
+
+    def get_unit(self, name, task=None, operation_type=None, node_name=None):
+        if node_name:
+            return super().get_unit(name, task, operation_type, node_name)
+        return next((row["unit"] for row in self._matching(self._grouped_stats(name), task, operation_type, None) if row.get("unit")), None)
+
     def get_error_rate(self, task, operation_type=None, sample_type=None):
-        filter_ = self._filter_clause("service_time", task, operation_type, sample_type, None)
-        query = (
-            f"filter {filter_}\n"
-            f"| stats count(*) as samples by `meta.success`"
-        )
-        rows = self._run_insights(query)
-        success = 0
-        errors = 0
-        for row in rows:
-            count = int(insights.to_float(row.get("samples")) or 0)
-            success_val = row.get("meta.success")
-            # Insights returns booleans as string "0"/"1" or "true"/"false"
-            # depending on how the source field was serialized; accept both.
-            if success_val in ("true", "1", "True"):
-                success += count
-            elif success_val in ("false", "0", "False"):
-                errors += count
-        if errors == 0:
-            return 0.0
-        if success == 0:
-            return 1.0
-        return errors / (errors + success)
+        key = "error rate"
+        if key not in self._stats_cache:
+            self._stats_cache[key] = self._run_insights(
+                f"filter {self._filter_clause('service_time', None, None, None, None)}\n"
+                "| stats count(*) as samples by Task, OperationType, SampleType, `meta.success`")
+        samples = collections.Counter()
+        for row in self._matching(self._stats_cache[key], task, operation_type, sample_type):
+            # Insights returns booleans as "0"/"1" or "true"/"false"
+            samples[row.get("meta.success") in ("true", "1")] += int(insights.to_float(row["samples"]))
+        return samples[False] / samples.total() if samples else 0.0
 
     def get_stats(self, name, task=None, operation_type=None, sample_type=None):
-        """Return a dict compatible with the OS ``stats`` aggregation:
-        ``{count, min, max, avg, sum}``."""
-        filter_ = self._filter_clause(name, task, operation_type, sample_type, None)
-        safe_name = self._field_name(name)
-        query = (
-            f"filter {filter_}\n"
-            f"| stats min(`{safe_name}`) as min, max(`{safe_name}`) as max, "
-            f"avg(`{safe_name}`) as avg, sum(`{safe_name}`) as sum, "
-            f"count(*) as count"
-        )
-        rows = self._run_insights(query)
+        """:return: ``{count, min, max, avg, sum}`` like the OpenSearch ``stats`` aggregation, or None if there are no samples."""
+        rows = self._matching(self._grouped_stats(name), task, operation_type, sample_type)
         if not rows:
-            return {"count": 0, "min": None, "max": None,
-                    "avg": None, "sum": None}
-        row = rows[0]
-        return {
-            "count": int(insights.to_float(row.get("count")) or 0),
-            "min": insights.to_float(row.get("min")),
-            "max": insights.to_float(row.get("max")),
-            "avg": insights.to_float(row.get("avg")),
-            "sum": insights.to_float(row.get("sum")),
-        }
+            return None
+        values = {field: [insights.to_float(row[field]) for row in rows] for field in ("count", "min", "max", "sum")}
+        count, total = int(sum(values["count"])), sum(values["sum"])
+        return {"count": count, "min": min(values["min"]), "max": max(values["max"]), "avg": total / count, "sum": total}
 
     def get_task_end_time(self, task):
-        return self.get_stats("task_end_time", task)["max"]
+        stats = self.get_stats("task_end_time", task)
+        return stats["max"] if stats else None
 
-    def get_percentiles(self, name, task=None, operation_type=None,
-                        sample_type=None, percentiles=None):
-        """Return an OrderedDict ``{<percentile>: <value>}`` or ``None``
-        when there are no samples (matches OsMetricsStore semantics)."""
-        if percentiles is None:
-            percentiles = [99, 99.9, 100]
-        filter_ = self._filter_clause(name, task, operation_type, sample_type, None)
-        safe_name = self._field_name(name)
-
-        # Build the stats list. Insights's pct() doesn't accept 100; use
-        # max() for the p100 case so we always return a numeric value.
-        stats_parts = []
-        for p in percentiles:
-            if float(p) >= 100:
-                stats_parts.append(f"max(`{safe_name}`) as `p_{_alias(p)}`")
-            else:
-                stats_parts.append(f"pct(`{safe_name}`, {p}) as `p_{_alias(p)}`")
-        # count(*) so we can replicate OS's "no hits → None" behavior.
-        stats_parts.append("count(*) as count")
-        query = (
-            f"filter {filter_}\n"
-            f"| stats " + ", ".join(stats_parts)
-        )
-        rows = self._run_insights(query)
+    def get_percentiles(self, name, task=None, operation_type=None, sample_type=None, percentiles=None):
+        """:return: An OrderedDict ``{<percentile>: <value>}``, or None if there are no samples."""
+        percentiles = sorted(percentiles or [99, 99.9, 100], key=float)
+        rows = self._matching(self._grouped_stats(name), task, operation_type, sample_type)
         if not rows:
             return None
-        row = rows[0]
-        if int(insights.to_float(row.get("count")) or 0) == 0:
-            return None
-        result = collections.OrderedDict()
-        for p in sorted(percentiles, key=float):
-            value = insights.to_float(row.get(f"p_{_alias(p)}"))
-            result[str(p)] = value
-        return result
+        # percentiles of several groups can't be combined
+        if len(rows) > 1 or not {float(p) for p in percentiles} <= set(self._GROUPED_PERCENTILES):
+            field = f"`{self._field_name(name)}`"
+            rows = self._run_insights(
+                f"filter {self._filter_clause(name, task, operation_type, sample_type, None)}\n"
+                f"| stats {', '.join(_percentile(field, p) for p in percentiles)}")
+            if not rows:
+                return None
+        return collections.OrderedDict((str(p), insights.to_float(rows[0].get(_alias(p)))) for p in percentiles)
 
     def __str__(self):
         return "CloudWatch metrics store"
 
 
 def _alias(percentile) -> str:
-    """
-    Insights field aliases can't contain dots. Convert ``99.9`` -> ``99_9``
-    so the alias survives the ``stats ... as p_<alias>`` rename.
-    """
-    return str(percentile).replace(".", "_")
+    """:return: The name of a percentile in query results, which can't contain dots."""
+    return f"p_{float(percentile):g}".replace(".", "_")
+
+
+def _percentile(field, percentile) -> str:
+    # pct() doesn't accept 100
+    function = f"max({field})" if float(percentile) >= 100 else f"pct({field}, {percentile})"
+    return f"{function} as {_alias(percentile)}"
