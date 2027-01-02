@@ -1216,6 +1216,12 @@ class QueryRandomizerWorkloadProcessor(WorkloadProcessor):
                         leaf_task.operation.name, leaf_task.operation.type)
                 if op_type == workload.OperationType.Search:
                     op_name = leaf_task.operation.name
+                    body = leaf_task.operation.params.get("body")
+                    # Leave aggregation-only searches and those built by their own param source as they are. A body that
+                    # is not a dict still goes on to be reported as malformed.
+                    if body is None or (isinstance(body, dict) and "query" not in body):
+                        self.logger.info("Not randomizing operation %s: it has no query in its body", op_name)
+                        continue
                     param_source_name = op_name + "-randomized"
                     params.register_param_source_for_name(
                         param_source_name,

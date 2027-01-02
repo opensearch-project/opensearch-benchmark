@@ -2040,6 +2040,25 @@ class WorkloadRandomizationTests(TestCase):
             # Passed to the processor, to be able to retrive the saved standard values for all ops/fields.
             return self.saved_values[op_name][field_name]
 
+    def test_searches_without_a_query_are_not_randomized(self):
+        cfg = config.Config()
+        cfg.add(config.Scope.application, "workload", "randomization.enabled", True)
+        processor = loader.QueryRandomizerWorkloadProcessor(cfg)
+        helper = self.StandardValueHelper()
+        input_workload = helper.get_simple_workload()
+        schedule = input_workload.test_procedures[0].schedule
+        aggregation_only, own_param_source = schedule[1].operation, schedule[2].operation
+        aggregation_only.params = {"body": {"size": 0, "aggs": {"countries": {"terms": {"field": "country_code"}}}}}
+        own_param_source.params = {}
+        own_param_source.param_source = "custom-param-source"
+
+        processor.on_after_load_workload(input_workload,
+                                         get_standard_value=helper.get_standard_value,
+                                         get_standard_value_source=helper.get_standard_value_source)
+
+        self.assertIsNone(aggregation_only.param_source)
+        self.assertEqual("custom-param-source", own_param_source.param_source)
+
     def test_range_finding_function(self):
         cfg = config.Config()
         processor = loader.QueryRandomizerWorkloadProcessor(cfg)
